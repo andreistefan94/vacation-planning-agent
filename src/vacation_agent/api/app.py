@@ -140,7 +140,7 @@ def create_app(service: ChatService | None = None) -> FastAPI:
     app = FastAPI(
         title="Vacation Planning Assistant",
         version="0.1.0",
-        description="Multi-agent vacation planner (tools, HITL, RAG, long-term memory).",
+        description="Vacation planner (tools, HITL, RAG, long-term memory).",
         lifespan=lifespan,
     )
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])

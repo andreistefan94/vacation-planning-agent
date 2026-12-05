@@ -404,8 +404,6 @@ calendar_check_tool = _tool(check_calendar_availability, CalendarCheckInput)
 calendar_add_tool = _tool(add_calendar_event, CalendarEventInput)
 budget_tool = _tool(calculate_budget, BudgetInput)
 
-TRANSPORT_TOOLS = [search_flights_tool]
-ACCOMMODATION_TOOLS = [list_hotels_tool, hotel_offers_tool]
 ALL_TOOLS = {
     t.name: t
     for t in [

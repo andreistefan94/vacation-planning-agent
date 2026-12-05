@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 Stage = Literal[
     "collecting",  # gathering requirements
     "choosing_destination",  # HITL: several candidate destinations
-    "searching",  # specialists running
+    "searching",  # flights, hotels, weather and guides being searched
     "approving_overrun",  # HITL: all options exceed the budget
     "approving_change",  # HITL: major change vs. the request (e.g. no direct flight)
     "choosing_variant",  # HITL: pick one of the variants
@@ -61,8 +61,10 @@ class TripState(TypedDict, total=False):
     destination: dict[str, Any] | None
     destination_options: list[dict[str, Any]]
     dates_assumed: bool
+    lookup: dict[str, Any] | None  # direct question of this turn: {kinds, cities, items}
+    pending_lookup: dict[str, Any] | None  # a direct question still missing details (dates, origin...)
 
-    # specialist results
+    # search results (graph/search.py)
     transport: dict[str, Any] | None
     accommodation: dict[str, Any] | None
     activities: dict[str, Any] | None

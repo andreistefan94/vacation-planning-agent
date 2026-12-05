@@ -7,7 +7,8 @@ from typing import Any
 
 from vacation_agent.graph.state import TripRequest
 
-REQUIRED_SLOTS = ("destination", "origin", "travellers", "period", "budget")
+# The budget is optional: without one, plans show their tool-computed totals and no overrun approval is asked.
+REQUIRED_SLOTS = ("destination", "origin", "travellers", "period")
 
 SLOT_LABELS_RO = {
     "destination": "destinația (orașul sau măcar țara/zona dorită)",
@@ -94,8 +95,6 @@ def missing_slots(req: dict[str, Any], today: date) -> list[str]:
         missing.append("travellers")
     if not resolve_dates(req, today) and not search_window(req, today):
         missing.append("period")
-    if req.get("budget") is None:
-        missing.append("budget")
     return missing
 
 

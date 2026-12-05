@@ -47,7 +47,7 @@ def test_merge_request_overlays_and_resets_destination_fields():
 def test_missing_slots_and_month_window():
     today = date(2026, 11, 11)
     req = {"destination": "Paris", "adults": 2, "month": 2, "duration_days": 5}
-    assert missing_slots(req, today) == ["origin", "budget"]
+    assert missing_slots(req, today) == ["origin"]  # the budget is optional
     start, end = search_window(req, today)
     assert start == date(2027, 2, 1) and end == date(2027, 2, 28)
 

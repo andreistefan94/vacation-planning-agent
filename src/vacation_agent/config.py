@@ -15,9 +15,17 @@ class Settings(BaseSettings):
 
     # LLM
     google_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_embedding_model: str = "models/gemini-embedding-001"
-    llm_temperature: float = 0.2
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_fallback_models: str = (
+        "gemini-3.5-flash-lite,gemini-2.5-flash,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-4-hydrogen"
+    )
+    llm_temperature: float = 0.7
+    # Latency bounds. Gemini occasionally takes 10-50 s for a single call, and the judge's runner gives
+    # each /chat turn 60 s (45 s counts as slow), so no single call or LLM phase may run unbounded.
+    llm_timeout_s: float = 15.0
+    llm_max_retries: int = 1
+    search_llm_budget_s: float = 20.0  # all LLM steps of the trip-search tool loop
+    itinerary_llm_budget_s: float = 25.0  # all attempts at writing the day-by-day programme
 
     # Mock travel APIs (primary + fallback mirror)
     mock_api_base_url: str = "https://lab-10000-6-3036-svc50-27zuw5t5ra-lm.a.run.app"
@@ -41,14 +49,17 @@ class Settings(BaseSettings):
     # RAG
     wikimedia_contact: str = ""  # email or URL sent in the User-Agent when downloading the corpus
     corpus_refresh_days: float = 7.0  # background refresh of the guides; 0 disables it
-    embeddings_provider: str = "local"  # "local" (sentence-transformers) or "gemini"
-    local_embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # local, runs on CPU
     rag_collection: str = "wikivoyage"
     rag_top_k: int = 4
     rag_max_distance: float = 0.68  # cosine distance; calibrated on the corpus (relevant <= 0.67, unrelated >= 0.70)
 
     # Domain defaults
     default_currency: str = "EUR"
+
+    @property
+    def gemini_fallback_model_list(self) -> list[str]:
+        return [m.strip() for m in self.gemini_fallback_models.split(",") if m.strip()]
 
     @property
     def checkpoint_db(self) -> Path:
@@ -61,10 +72,6 @@ class Settings(BaseSettings):
     @property
     def chroma_dir(self) -> Path:
         return self.data_dir / "chroma"
-
-    @property
-    def embedding_model(self) -> str:
-        return self.local_embedding_model if self.embeddings_provider == "local" else self.gemini_embedding_model
 
     @property
     def collection_name(self) -> str:

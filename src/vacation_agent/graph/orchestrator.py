@@ -2,12 +2,16 @@
 
 Flow of one planning:
 
-    start_turn ─▶ check_requirements ─▶ resolve_places ─▶ delegate ─▶ build_variants ─▶ present_variants
-        │               │ (missing)         │ (several cities)            │ (no direct)       │
-        ▼               ▼                   ▼                             ▼ (over budget)     ▼
+    start_turn ─▶ check_requirements ─▶ resolve_places ─▶ search ─▶ build_variants ─▶ present_variants
+        │               │ (missing)         │ (several cities)          │ (no direct)       │
+        ▼               ▼                   ▼                           ▼ (over budget)     ▼
      respond         respond      present_destinations ⇢ choose_destination   present_change ⇢ approve_change
                                                                           present_overrun ⇢ approve_overrun
     choose_variant ─▶ generate_itinerary ─▶ present_final ⇢ final_approval ─▶ finalize ─▶ respond
+
+Direct questions (weather, calendar check, flight/hotel prices) take a short path with no HITL:
+
+    start_turn ─▶ lookup ─▶ respond      (graph/lookup.py: only the tools the question needs)
 
 ``⇢`` marks a human-in-the-loop interrupt: the run is suspended with ``interrupt()`` and resumed with
 ``Command(resume=<user answer>)`` on the same thread (thread_id = conversation_id), continuing from
@@ -17,7 +21,6 @@ questions (the run ends normally and the next message continues from the stored 
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 from datetime import date
@@ -27,18 +30,16 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from vacation_agent.agents.accommodation import run_accommodation
-from vacation_agent.agents.activities import run_activities
-from vacation_agent.agents.conversational import (
+from vacation_agent.conversation import (
     Decision,
     analyze_turn,
     answer_from_guides,
     interpret_decision,
+    quick_decision,
     write_clarification,
 )
-from vacation_agent.agents.protocol import AgentTask
-from vacation_agent.agents.transport import run_transport
 from vacation_agent.graph import planning as P
+from vacation_agent.graph.lookup import LOOKUP_INTENTS, run_lookup
 from vacation_agent.graph.requirements import (
     describe_request,
     merge_request,
@@ -48,6 +49,7 @@ from vacation_agent.graph.requirements import (
     search_window,
     travellers,
 )
+from vacation_agent.graph.search import run_search
 from vacation_agent.graph.state import TripState
 from vacation_agent.memory.preferences import MEMORY_TOOLS, prefers_direct_flights
 from vacation_agent.memory.store import get_store
@@ -96,14 +98,18 @@ def _last_human(state: TripState) -> str:
 async def decide(answer: str, payload: dict[str, Any]) -> Decision:
     """Interpret the user's answer to a HITL request.
 
-    A click on an option button (the UI sends the option text verbatim) is matched in code;
-    only free-text answers go to the conversational agent's LLM.
+    A click on an option button (the UI sends the option text verbatim) and unambiguous answers
+    ("Aleg prima variantă", "Da, aprob.") are decided in code; only the other free-text answers go to
+    the LLM, which keeps the resumed turn fast.
     """
     options = payload.get("options") or []
     normalized = answer.strip().casefold()
     for i, option in enumerate(options):
         if normalized == option.strip().casefold():
             return Decision(action="select", option_index=i)
+    quick = quick_decision(answer, options)
+    if quick is not None:
+        return quick
     return await interpret_decision(answer, payload["kind"], payload["question"], options, today())
 
 
@@ -134,7 +140,7 @@ SEARCH_RESET = {
 # =============================================================== turn entry
 
 
-async def start_turn(state: TripState) -> Command[Literal["check_requirements", "respond"]]:
+async def start_turn(state: TripState) -> Command[Literal["check_requirements", "lookup", "respond"]]:
     user_id = state["user_id"]
     message = _last_human(state)
     messages: list = []
@@ -157,6 +163,8 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         message, state.get("messages", [])[:-1], req, state.get("pending_preference"), stage, today()
     )
     intents = set(analysis.intents)
+    if intents & {"weather_question", "calendar_check"}:
+        intents.discard("guide_question")  # forecasts and calendars come from tools, never from the guides
     trip_update = analysis.trip.model_dump()
     new_req = merge_request(req, trip_update)
     trip_mentioned = any(trip_update.get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS)
@@ -261,7 +269,35 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     )
     has_trip = any(new_req.get(k) for k in ("destination", "destination_city_en"))
     go = "check_requirements" if planning and (has_trip or "plan_trip" in intents) and stage != "done" else "respond"
+
+    # ---- direct questions (weather, calendar, prices): answered with tools, no planning
+    lookup = None
+    kinds = [k for k in LOOKUP_INTENTS if k in intents]
+    if kinds and "booking_request" not in intents:
+        cities = analysis.lookup_cities_en or [
+            c for c in [trip_update.get("destination_city_en"), *(trip_update.get("candidate_cities_en") or [])] if c
+        ]
+        lookup = {"kinds": kinds, "cities": cities, "items": list(analysis.lookup_items)}
+    elif state.get("pending_lookup") and trip_mentioned and "plan_trip" not in intents:
+        lookup = state["pending_lookup"]  # the user is supplying what the direct question was missing
+    if lookup:
+        update["turn"]["planning"] = False
+        return Command(update={**update, "lookup": lookup}, goto="lookup")
     return Command(update=update, goto=go)
+
+
+async def lookup(state: TripState) -> Command[Literal["respond"]]:
+    """Direct question: run only the tools it needs and answer from their results (graph/lookup.py)."""
+    answer = await run_lookup(state.get("request") or {}, state["lookup"])
+    return Command(
+        update={
+            "messages": answer.messages,
+            "reply_parts": (state.get("reply_parts") or []) + answer.texts,
+            "pending_lookup": state["lookup"] if answer.incomplete else None,
+            "lookup": None,
+        },
+        goto="respond",
+    )
 
 
 # =============================================================== requirements & places
@@ -286,7 +322,7 @@ async def check_requirements(state: TripState) -> Command[Literal["resolve_place
 
 async def resolve_places(
     state: TripState,
-) -> Command[Literal["delegate", "present_destinations", "respond"]]:
+) -> Command[Literal["search", "present_destinations", "respond"]]:
     req = dict(state.get("request") or {})
     parts = list(state.get("reply_parts") or [])
     requests: list[ToolRequest] = []
@@ -396,7 +432,7 @@ async def resolve_places(
         req["destination_city_en"] = destination["city_name"]
         req["destination_kind"] = "city"
         destination["query"] = destination["city_name"]
-    return Command(update={**update, "destination": destination, "request": req}, goto="delegate")
+    return Command(update={**update, "destination": destination, "request": req}, goto="search")
 
 
 async def present_destinations(state: TripState) -> dict[str, Any]:
@@ -459,10 +495,10 @@ async def choose_destination(
     )
 
 
-# =============================================================== delegation to specialists
+# =============================================================== search (flights, hotels, weather, guides)
 
 
-async def delegate(state: TripState) -> Command[Literal["build_variants", "respond"]]:
+async def search(state: TripState) -> Command[Literal["build_variants", "respond"]]:
     req = state["request"]
     origin, dest = state["origin"], state["destination"]
     start, end = resolve_dates(req, today())
@@ -475,67 +511,24 @@ async def delegate(state: TripState) -> Command[Literal["build_variants", "respo
     constraints = prefs + (req.get("notes") or [])
     if req.get("direct_flights_only") or prefers_direct_flights(state.get("preferences") or []):
         constraints.append("prefer direct flights")
-    tasks = [
-        AgentTask(
-            agent="transport",
-            objective="Find outbound and return flight offers.",
-            inputs={
-                "origin_iata": origin["iata"],
-                "destination_iata": dest["iata"],
-                "departure_date": str(start),
-                "return_date": str(end),
-                "adults": adults,
-                "children": children,
-            },
-            constraints=constraints,
-        ),
-        AgentTask(
-            agent="accommodation",
-            objective="Find available hotels with prices for the whole stay.",
-            inputs={
-                "city_code": dest["iata"],
-                "check_in": str(start),
-                "check_out": str(end),
-                "adults": adults,
-                "children": children,
-            },
-            constraints=constraints,
-        ),
-        AgentTask(
-            agent="activities",
-            objective="Collect the weather forecast and guide knowledge to plan the days.",
-            inputs={
-                "city_name": dest["city_name"],
-                "latitude": dest["latitude"],
-                "longitude": dest["longitude"],
-                "start_date": str(start),
-                "days": (end - start).days + 1,
-                "children": children,
-            },
-            constraints=constraints,
-        ),
-    ]
-    transport, accommodation, activities = await asyncio.gather(
-        run_transport(tasks[0]), run_accommodation(tasks[1]), run_activities(tasks[2])
-    )
-    results = (transport, accommodation, activities)
-    messages = [m for r in results for m in r.messages]
+    found = await run_search(origin, dest, start, end, adults, children, constraints)
+    transport, accommodation = found.transport, found.accommodation
     update: dict[str, Any] = {
         **SEARCH_RESET,
-        "messages": messages,
-        "transport": {"status": transport.status, **transport.data, "notes": transport.notes},
-        "accommodation": {"status": accommodation.status, **accommodation.data, "notes": accommodation.notes},
-        "activities": {"status": activities.status, **activities.data, "notes": activities.notes},
+        "messages": found.messages,
+        "transport": transport,
+        "accommodation": accommodation,
+        "activities": found.activities,
         "search_signature": sig,
         "stage": "searching",
     }
     problems = []
-    if transport.status != "ok":
+    if transport["status"] != "ok":
         problems.append(
             f"nu am găsit zboruri disponibile {origin['city_name']} ⇄ {dest['city_name']} "
             f"pentru {start:%d.%m} – {end:%d.%m}"
         )
-    if accommodation.status != "ok":
+    if accommodation["status"] != "ok":
         problems.append(f"nu am găsit cazare disponibilă în {dest['city_name']} pentru aceste date")
     if problems:
         parts = list(state.get("reply_parts") or [])
@@ -543,7 +536,7 @@ async def delegate(state: TripState) -> Command[Literal["build_variants", "respo
             "Din păcate "
             + " și ".join(problems)
             + ". "
-            + " ".join(transport.notes + accommodation.notes)
+            + " ".join(transport["notes"] + accommodation["notes"])
             + " Doriți să încercăm alte date sau o altă destinație?"
         )
         update["search_signature"] = None
@@ -723,6 +716,8 @@ async def present_variants(state: TripState) -> dict[str, Any]:
     dest = state["destination"]
     blocks = "\n\n".join(P.variant_block(i, v, req.get("budget"), i == rec) for i, v in enumerate(variants))
     notes = (state["transport"].get("notes") or []) + (state["accommodation"].get("notes") or [])
+    if req.get("budget") is None:
+        notes.append("Nu ați indicat un buget, așa că vă arăt costul total al fiecărei variante.")
     question = "Care variantă vă convine?"
     body = (
         f"Variante pentru {dest['city_name']}, {start:%d.%m.%Y} – {end:%d.%m.%Y}, {party} "
@@ -926,11 +921,12 @@ def build_graph(checkpointer=None):
     g = StateGraph(TripState)
     for node in (
         start_turn,
+        lookup,
         check_requirements,
         resolve_places,
         present_destinations,
         choose_destination,
-        delegate,
+        search,
         build_variants,
         present_change,
         approve_change,
