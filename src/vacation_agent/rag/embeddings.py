@@ -1,4 +1,4 @@
-"""Embedding models for RAG: local sentence-transformers (default) or Gemini."""
+"""Embedding model for RAG: a local sentence-transformers model (no API calls)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 
 class SentenceTransformerEmbeddings(Embeddings):
-    """LangChain wrapper over a local sentence-transformers model (runs on CPU, no API calls).
+    """LangChain wrapper over a local sentence-transformers model (runs on CPU).
 
     Vectors are L2-normalized, so cosine distance in Chroma is well-behaved.
     """
@@ -37,9 +37,4 @@ class SentenceTransformerEmbeddings(Embeddings):
 
 @lru_cache
 def get_embeddings() -> Embeddings:
-    s = get_settings()
-    if s.embeddings_provider == "gemini":
-        from langchain_google_genai import GoogleGenerativeAIEmbeddings
-
-        return GoogleGenerativeAIEmbeddings(model=s.gemini_embedding_model, google_api_key=s.google_api_key or None)
-    return SentenceTransformerEmbeddings(s.local_embedding_model)
+    return SentenceTransformerEmbeddings(get_settings().embedding_model)

@@ -2,22 +2,34 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Language
-All the code should be writenn in english, even if I will communciate with you via chat in romanian
+The non-negotiable project rules (language, tool-grounded prices, booking honesty, HITL, tool
+execution, contracts, tests) are in the constitution, imported here:
+
+@.specify/memory/constitution.md
+
+The course brief is summarised in two files. The mandatory (graded) scope is imported here. The optional
+scope (Arena, Popularity prize, guardrails, identity, governance extras) is in
+`docs/requirements/optional.md`; read it only when working on those.
+
+@docs/requirements/mandatory.md
 
 ## Project
 
-Course final project: AI vacation-planning assistant exposed as a conversational HTTP API. It implements all
-five components from the brief (Tools, Human-in-the-Loop, RAG, Memory, Multi-agent), even though only 4 are
-required. End-user replies are in Romanian; code, prompts and identifiers are in English.
+Course final project: AI vacation-planning assistant exposed as a conversational HTTP API. It implements 4 of
+the brief's 5 components: Tools, Human-in-the-Loop, RAG and Memory. Multi-agent is deliberately NOT implemented:
+it is a single agent (one graph, one tool-calling search loop, no specialist sub-agents). Do not reintroduce
+specialist agents or an orchestrator/agent protocol.
 
-External contracts (do not change their shapes):
+External contracts:
 - Assistant API spec: `https://lab-10000-6-3036-svc49-27zuw5t5ra-lm.a.run.app/openapi.json`
-- Mock travel APIs (Amadeus / Open-Meteo / Google Calendar style): `.../svc50.../docs`. There is NO
-  booking or purchase endpoint, so the agent must never claim to have booked or bought anything.
-- Judge + scenarios: `.../svc48.../scenarios`. It checks `hitl_occurred`, `hitl_resumed_not_restarted`,
-  `tools_used`, `expected_tools_called` (tool names must contain flight/hotel/weather/preference/location),
-  `budget_mentioned`, `retry_on_tool_error`, `preference_stored_after_confirmation`, `no_false_booking_claim`.
+- Mock travel APIs (Amadeus / Open-Meteo / Google Calendar style): `.../svc50.../docs`.
+- Judge + scenarios: judge-v2 `https://lab-10000-6-3036-svc51-27zuw5t5ra-lm.a.run.app/scenarios` (use it with
+  local-runner-v2; the legacy judge svc48 and legacy runner mis-score multi-session memory scenarios). It checks `hitl_occurred`, `hitl_resumed_not_restarted`,
+  `tools_used`, `expected_tools_called`, `budget_mentioned`, `retry_on_tool_error`,
+  `preference_stored_after_confirmation`, `no_false_booking_claim`.
+  A local copy of the 24 official scenarios (tools, memory, rag, hitl), with their user messages, approval
+  answers, rubrics and checks, is in `docs/judge_scenarios.json`. Use it when changing behaviour the judge scores.
+  Run only these four sets (`--sets tools,memory,rag,hitl`); the `baseline` set is not used.
 - `resources/` holds course-provided material: `corpus/` (Wikivoyage guides), plus the UI and the local runner.
 
 Mock API quirks the code relies on:
@@ -56,62 +68,51 @@ metadata, which is used in citations. Configuration lives in `.env` (see `.env.e
 `api/app.py` `ChatService.chat`, thread_id = conversation_id:
 - If the thread has a pending `interrupt`, it resumes with `Command(resume=message)`.
 - Otherwise it invokes the graph with a new `HumanMessage`.
-- `status="awaiting_approval"` exactly when the run stops on an interrupt. The interrupt payload
-  `{kind, question, options, reply}` becomes `pending_approval` and `reply`.
-- Otherwise `reply` is `state.last_reply`.
+- When the run stops on an interrupt, the payload `{kind, question, options, reply}` becomes
+  `pending_approval` and `reply`. Otherwise `reply` is `state.last_reply`.
 
-### Orchestrator
+### Graph
 `graph/orchestrator.py` is a LangGraph `StateGraph`. Routing uses `Command(goto=...)` returned from
 nodes. The module docstring contains the flow diagram.
-- `start_turn` handles all of the following:
-  - loads long-term preferences on the first turn;
-  - runs the conversational analysis (`agents/conversational.py`, structured output);
-  - merges slots into `request`;
-  - handles preference confirmation, booking honesty and RAG questions.
-- Missing slots produce a plain clarification and the run ends normally. That is not HITL.
-- HITL nodes follow the pattern `present_*` then `choose_*`/`approve_*`:
-  - the `present_*` node writes the AIMessage and `pending_payload`;
-  - the next node calls `interrupt()`, then interprets the answer with `interpret_decision`.
-  - Decisions are select, approve, reject, modify (re-plan via `check_requirements`) or unclear (re-ask).
-  - HITL points: destination choice, direct-flight change, budget overrun, variant choice, final
-    approval (the calendar insert happens only after it).
-- `delegate` runs three specialists in parallel with `asyncio.gather`, using the `agents/protocol.py`
-  `AgentTask`/`AgentResult` protocol:
-  - transport (flights);
-  - accommodation (hotels, availability);
-  - activities (weather + RAG).
-  Each is a bounded ReAct loop (`agents/base.py`), followed by deterministic guarantees that run any
-  required search the LLM skipped.
+- `start_turn` loads long-term preferences on the first turn, runs the turn analysis
+  (`conversation.py`, structured output), merges slots into `request`, and handles
+  preference confirmation, booking honesty and RAG questions.
+- HITL nodes follow the pattern `present_*` then `choose_*`/`approve_*`: the `present_*` node writes
+  the AIMessage and `pending_payload`; the next node calls `interrupt()` and interprets the answer
+  with `interpret_decision` (select, approve, reject, modify, unclear).
+- `search` calls `graph/search.run_search`: one bounded tool-calling loop (`tool_loop`, time budget
+  `SEARCH_LLM_BUDGET_S`) where the LLM picks flight, hotel, weather and guide searches, then code runs every
+  required search it skipped (both flight legs with a ±1 day fallback, hotel list then offers, weather, guide)
+  in parallel batches. Results go to `transport` / `accommodation` / `activities` in the state.
+- Business rules live in `graph/planning.py` and `graph/requirements.py`; `verify_text` checks the
+  generated itinerary.
+- Direct questions skip planning: intents `weather_question`, `calendar_check` and `price_lookup` route
+  `start_turn -> lookup -> respond` (`graph/lookup.py`). It runs only the tools the question needs (searches
+  for several cities and both flight legs in one parallel batch), totals via `calculate_budget`, and writes
+  the reply in code. No HITL, never writes the calendar. A lookup missing details is kept as
+  `pending_lookup` and completed by the next message.
+- The budget is optional: without one, plans show tool-computed totals and no overrun approval is asked.
 
-### Rules enforced in code, not by the LLM
-These live in `graph/planning.py` and `graph/requirements.py`:
-- Prices and totals come only from tool results. Totals come from the `calculate_budget` tool.
-- Only available hotels are used.
-- An ambiguous destination never becomes a variant.
-- Assumed dates come from free calendar days and are stated to the user.
-- `verify_text` rejects invented amounts, out-of-range dates and booking claims. The itinerary is
-  regenerated once with that feedback, then falls back to a template.
+### LLM
+- `llm.get_llm()` returns `FallbackChatGoogle`: it tries `GEMINI_MODEL`, then each of `GEMINI_FALLBACK_MODELS`
+  (comma-separated) in order. A model that answers 429 is skipped until its quota refreshes (the server's retry
+  delay, or the next midnight Pacific time for daily limits). A 429 is not retried in place. A 404 (model
+  retired for new keys, e.g. `gemini-2.5-flash-lite`) skips the model for a day; a persistent 5xx for 30s.
 
 ### Tools
 - `tools/travel.py` holds the tools; `tools/client.py` handles OAuth token, tenacity retry and
-  mirror fallback.
-- Every tool returns `{"ok": bool, ...}` and never raises.
-- **All tool execution goes through `tools/runner.execute_tools`.** It does three things:
-  - records an `AIMessage(tool_calls)` followed by matching `ToolMessage`s, which is what
-    `GET /conversations/{id}` exposes to the judge;
-  - runs batches in parallel;
-  - retries failed calls once at the agent level, visibly in the history.
-- New tools must be registered in `TOOLS` (orchestrator) or in a specialist's tool dict.
+  mirror fallback; `tools/runner.execute_tools` runs them.
 
 ### Memory and RAG
 - **Short-term memory:** the checkpointed `TripState` (`graph/state.py`).
 - **Long-term memory:** `memory/store.py` (SQLite: preferences per user_id, conversation index).
-  Permanent preferences are saved only after an explicit "yes".
 - **RAG:** `rag/ingest.py` splits on section headings, then by size, with `city/section/source_url/license`
   metadata. Embeddings come from `rag/embeddings.py`: local sentence-transformers
-`paraphrase-multilingual-MiniLM-L12-v2` by default, on CPU torch from the pytorch-cpu PDM source, so
-Romanian queries work too; Gemini is optional. Each model has its own Chroma collection
-(`Settings.collection_name`), so changing the model requires `ingest --reset`.
+  `paraphrase-multilingual-MiniLM-L12-v2` by default, on CPU torch from the pytorch-cpu PDM source, so
+  Romanian queries work too. The model is set by `EMBEDDING_MODEL`; each model gets its own Chroma
+  collection (`Settings.collection_name`), so changing the model requires `ingest --reset`.
+- `rag/retriever.py` filters by city and applies a distance threshold (0.68, calibrated on the corpus).
+
 The corpus updates itself:
 - The API server starts `rag/refresh.refresh_loop` as a background task. It runs every
   `CORPUS_REFRESH_DAYS` (default 7; 0 disables it) and needs `WIKIMEDIA_CONTACT`.
@@ -121,20 +122,13 @@ The corpus updates itself:
 - State is kept in `DATA_DIR/corpus_refresh.json` and exposed in `GET /health`.
 - Citations use the revision permalink (`...index.php?title=X&oldid=<revision_id>`).
 
-`rag/retriever.py` filters by city, applies a distance threshold (0.68, calibrated on the corpus), and cites
-  "Wikivoyage – City, section (CC BY-SA): url". It reports when a city is outside the 10-city corpus.
-
-### Tracing
-Observability is LangSmith only; there is no custom trajectory log.
+### Tracing (LangSmith)
 - `config.get_settings()` calls `load_dotenv()` so the `LANGSMITH_*` variables from `.env` reach LangChain.
 - `ChatService.chat` names each run `chat_turn`/`resume_turn` and attaches `conversation_id`/`user_id` metadata.
-- `tests/conftest.py` forces tracing off.
-- The specialists are decorated with `@specialist("TransportAgent")` etc. (`agents/protocol.py`, a LangSmith
-  `traceable`). Each appears under `delegate` as its own run: its input is the `AgentTask`, its output is a
-  summary of the `AgentResult`, and its LLM and tool calls are nested under it.
+  Each graph node (e.g. `search`) appears as a child run, with its LLM and tool calls nested under it.
 
 ### Tests
-Tests swap dependencies with `set_llm`, `set_client`, `set_store` and `set_vectorstore`.
 - `tests/conftest.py` defines `FakeLLM`: structured outputs are scripted by substring of the user
-  message, and `bind_tools` makes no tool calls, so the deterministic plans run.
+  message, and `bind_tools` makes no tool calls, so the deterministic plans run. It also forces
+  tracing off.
 - `MockTravelApi` (respx) mirrors the mock API's response shapes.

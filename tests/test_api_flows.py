@@ -8,8 +8,8 @@ import httpx
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
-from vacation_agent.agents.conversational import Decision, PreferenceCandidate, TurnAnalysis
 from vacation_agent.api.app import ChatService, create_app
+from vacation_agent.conversation import Decision, PreferenceCandidate, TurnAnalysis
 from vacation_agent.graph import orchestrator
 from vacation_agent.graph.orchestrator import build_graph
 from vacation_agent.graph.state import TripRequest

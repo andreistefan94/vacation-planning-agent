@@ -1,8 +1,9 @@
 # vacation-planning-agent
 AI-powered agent for handling requests from users who want to plan, book a vacation
 
-Multi-agent LangGraph assistant (Gemini) implementing tools, human-in-the-loop approvals, RAG over Wikivoyage
-guides, long-term memory and an orchestrator with specialist agents, exposed through the course's `/chat` API.
+LangGraph assistant (Gemini) implementing four of the brief's components: tools, human-in-the-loop approvals,
+RAG over Wikivoyage guides and memory (short-term state + long-term preferences), exposed through the course's
+`/chat` API. It is a single agent: one graph, one tool-calling search loop, no specialist sub-agents.
 
 ## Quick start
 
@@ -27,8 +28,8 @@ in LangSmith as `chat_turn` or `resume_turn`, with `conversation_id`/`user_id` m
 
 Tests: `pdm run test`. They run offline with a fake LLM and mocked HTTP.
 
-Evaluation with the course runner:
-`python runner.py --target http://localhost:8000 --judge <judge url> --label "<name>"`.
+Evaluation with the course runner (local-runner-v2 + judge-v2), on the four graded sets only (no `baseline`):
+`python runner.py --target http://localhost:8000 --judge <judge-v2 url> --sets tools,memory,rag,hitl --label "<name>"`.
 
 Docker: `docker build -t vacation-agent . && docker run -p 8000:8000 --env-file .env vacation-agent`.
 

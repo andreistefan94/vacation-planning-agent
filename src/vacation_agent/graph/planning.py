@@ -8,13 +8,16 @@ Guarantees enforced here (not left to the LLM):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from datetime import date
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from vacation_agent.config import get_settings
 from vacation_agent.llm import get_llm, text_of
 from vacation_agent.rag.retriever import format_citation
 
@@ -322,13 +325,20 @@ async def generate_program(
     )
     feedback = ""
     issues: list[str] = []
+    deadline = time.monotonic() + get_settings().itinerary_llm_budget_s
     for attempt in range(1, 3):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            out = await get_llm().ainvoke(
-                [SystemMessage(content=prompt), HumanMessage(content="Write the programme." + feedback)]
+            out = await asyncio.wait_for(
+                get_llm().ainvoke(
+                    [SystemMessage(content=prompt), HumanMessage(content="Write the programme." + feedback)]
+                ),
+                timeout=remaining,
             )
             text = text_of(out.content).strip()
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 - includes the time budget running out: use the template
             break
         issues = verify_text(text, v, None, start, end)
         if not text:

@@ -1,4 +1,4 @@
-"""Conversational agent: talks to the user.
+"""Conversation layer (LLM): understands the user and phrases replies.
 
 - extracts requirements from each message (structured output, no invented values);
 - detects intents (planning, guide questions, preference statements, booking requests);
@@ -32,6 +32,9 @@ Intent = Literal[
     "booking_request",  # asks to book / buy / reserve / pay
     "forget_preferences",  # asks to forget stored preferences
     "show_preferences",  # asks what is remembered about them
+    "weather_question",  # asks only about the weather/forecast somewhere
+    "calendar_check",  # asks whether they are free / what is in their calendar on some dates
+    "price_lookup",  # asks to search/quote/compare concrete flight and/or hotel prices (not a full plan)
     "smalltalk",
     "other",
 ]
@@ -54,6 +57,14 @@ class TurnAnalysis(BaseModel):
         None, description="If intent guide_question: the question rewritten in English for retrieval."
     )
     guide_city_en: str | None = None
+    lookup_cities_en: list[str] = Field(
+        default_factory=list,
+        description="For weather_question/price_lookup: every city asked about, English names, in the user's "
+        "order (both cities of a comparison). Not the departure city.",
+    )
+    lookup_items: list[Literal["flights", "hotels"]] = Field(
+        default_factory=list, description="For price_lookup: what the user wants priced."
+    )
     preference_candidates: list[PreferenceCandidate] = Field(default_factory=list)
     preference_confirmation: Literal["yes", "no", "none"] = Field(
         "none", description="Answer to a pending 'shall I remember this preference?' question, if any."
@@ -90,6 +101,16 @@ Rules:
   is NOT permanent (explicitly_permanent=false).
 - preference_confirmation: only if the assistant just asked whether to remember a preference.
 - booking_request: the user asks to actually book/buy/reserve/pay.
+- Direct questions (answered with tools, without planning a whole vacation):
+  - weather_question: only the weather/forecast (e.g. "cum va fi vremea la Barcelona între 4 și 8 ianuarie").
+  - calendar_check: whether the user is free / what is in their calendar for some dates.
+  - price_lookup: the user asks you to search, quote or compare concrete flight and/or hotel prices
+    ("caută-mi zboruri ... și hoteluri", "cât costă un zbor", "compară Lisabona și Atena", "cât îmi rămâne
+    din buget dacă iau cel mai ieftin zbor și hotel"). Set lookup_items (flights/hotels) and lookup_cities_en.
+    A one-way flight question is a price_lookup with only start_date.
+  For these, still fill trip with the dates/origin/travellers given, but do NOT add plan_trip.
+  plan_trip is for "plan / propose / organise a vacation (variants, itinerary)". Asking for a booking is
+  booking_request (+ plan_trip if trip details are given), never price_lookup.
 
 Currently known trip details: {known}
 Pending preference question: {pending}
@@ -165,7 +186,11 @@ def heuristic_analysis(message: str) -> TurnAnalysis:
     lower = message.lower()
     if re.search(r"rezerv|cump[aă]r|book|pl[aă]te[sș]te|buy", lower):
         intents.append("booking_request")
-    if re.search(r"vacan|excursie|călători|calatori|trip|zile|buget", lower):
+    if re.search(r"vreme|vremea|meteo|prognoz|weather|forecast", lower):
+        intents.append("weather_question")
+    elif re.search(r"calendar", lower) and re.search(r"liber|ocupat|free|busy|verific", lower):
+        intents.append("calendar_check")
+    elif re.search(r"vacan|excursie|călători|calatori|trip|zile|buget", lower):
         intents.append("plan_trip")
     confirmation = "yes" if _YES.search(lower) else "no" if _NO.search(lower) else "none"
     return TurnAnalysis(trip=TripRequest(), intents=intents or ["other"], preference_confirmation=confirmation)
@@ -185,6 +210,31 @@ def heuristic_decision(answer: str, options: list[str]) -> Decision | None:
             return Decision(action="reject")
         if _YES.search(lower):
             return Decision(action="approve")
+    return None
+
+
+_HEDGE = re.compile(r"\b(dar|însă|insa|but|however|schimb\w*|change|alt|alta|altă|altul|another|other)\b", re.I)
+_DIGIT = re.compile(r"\d")
+
+
+def quick_decision(answer: str, options: list[str]) -> Decision | None:
+    """Unambiguous answers decided in code, so a resume never waits on the LLM for them.
+
+    Only a single clear ordinal ("Aleg prima variantă") or a plain yes ("Da, aprob.") qualifies.
+    Anything with a negation, a hedge ("dar", "altă") or extra digits (dates, amounts) may carry a
+    modification, so it returns None and goes to the LLM.
+    """
+    lower = answer.lower().strip()
+    if not lower or len(lower) > 80 or _NO.search(lower) or _HEDGE.search(lower):
+        return None
+    if options:
+        hits = [i for i, p in _ORDINALS.items() if i < len(options) and re.search(p, lower)]
+        if len(hits) == 1 and len(_DIGIT.findall(lower)) <= 1:
+            return Decision(action="select", option_index=hits[0])
+        if hits:
+            return None
+    if _YES.search(lower) and not _DIGIT.search(lower):
+        return Decision(action="approve")
     return None
 
 

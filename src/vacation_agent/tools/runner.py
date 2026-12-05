@@ -1,6 +1,6 @@
 """Tool execution, kept separate from tool selection.
 
-Whoever decides *which* tools to call (an LLM in a sub-agent, or deterministic orchestrator code)
+Whoever decides *which* tools to call (the LLM in the search loop, or deterministic graph code)
 hands a list of ``ToolRequest``s to ``execute_tools``. This module:
 - executes independent calls in parallel;
 - records the calls as an ``AIMessage(tool_calls=...)`` followed by matching ``ToolMessage``s, so

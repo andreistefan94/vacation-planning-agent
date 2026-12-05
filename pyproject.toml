@@ -1,7 +1,7 @@
 [project]
 name = "vacation-agent"
 version = "0.1.0"
-description = "AI vacation planning assistant: multi-agent LangGraph workflow with tools, HITL, RAG and long-term memory."
+description = "AI vacation planning assistant: LangGraph workflow with tools, HITL, RAG and long-term memory."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [

@@ -63,12 +63,12 @@ class FakeLLM(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.text))])
 
-    def bind_tools(self, tools, **kwargs):  # no tool calls -> specialists use their deterministic plans
+    def bind_tools(self, tools, **kwargs):  # no tool calls -> the search runs its deterministic plan
         return self
 
     def with_structured_output(self, schema, **kwargs):
         def run(messages):
-            from vacation_agent.agents.conversational import Decision, TurnAnalysis, heuristic_decision
+            from vacation_agent.conversation import Decision, TurnAnalysis, heuristic_decision
             from vacation_agent.graph.state import TripRequest
 
             last = messages[-1].content
