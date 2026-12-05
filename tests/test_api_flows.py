@@ -178,6 +178,32 @@ async def test_preference_saved_only_after_confirmation(api, fake_llm):
     assert (await api.get("/users/mem/preferences")).json()["preferences"] == []
 
 
+async def test_forget_request_deletes_preferences_through_a_tool(api, fake_llm):
+    fake_llm.analyses = {
+        "mereu": TurnAnalysis(
+            trip=TripRequest(),
+            intents=["state_preference"],
+            preference_candidates=[
+                PreferenceCandidate(
+                    text="Preferă hoteluri cu mic dejun", category="hotel_breakfast", explicitly_permanent=True
+                )
+            ],
+        ),
+        "reține": TurnAnalysis(trip=TripRequest(), intents=["other"], preference_confirmation="yes"),
+        "Uită": TurnAnalysis(trip=TripRequest(), intents=["forget_preferences"]),
+    }
+    r1 = await chat(api, "Vreau mereu mic dejun inclus", user_id="fgt")
+    await chat(api, "Da, reține", r1["conversation_id"], user_id="fgt")
+    assert (await api.get("/users/fgt/preferences")).json()["preferences"] == ["Preferă hoteluri cu mic dejun"]
+
+    r2 = await chat(api, "Uită tot ce știi despre preferințele mele", user_id="fgt")
+    assert "Am șters" in r2["reply"]
+    assert (await api.get("/users/fgt/preferences")).json()["preferences"] == []
+    history = (await api.get(f"/conversations/{r2['conversation_id']}")).json()["messages"]
+    names = [tc["name"] for m in history for tc in m["tool_calls"]]
+    assert "delete_user_preferences" in names  # the erasure is visible in the tool trajectory
+
+
 async def test_booking_request_is_refused_honestly(api, fake_llm):
     fake_llm.analyses = {
         "Viena": TurnAnalysis(
