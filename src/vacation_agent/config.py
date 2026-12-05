@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # RAG
     wikimedia_contact: str = ""  # email or URL sent in the User-Agent when downloading the corpus
-    corpus_refresh_days: float = 7.0  # background refresh of the guides; 0 disables it
+    corpus_refresh_days: float = 120.0  # background refresh of the guides (~4 months); 0 disables it
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # local, runs on CPU
     rag_collection: str = "wikivoyage"
     rag_top_k: int = 4
