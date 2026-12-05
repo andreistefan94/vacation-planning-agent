@@ -54,7 +54,12 @@ class TurnAnalysis(BaseModel):
     trip: TripRequest = Field(description="ONLY the trip details stated or changed in the latest user message.")
     intents: list[Intent] = Field(default_factory=list)
     guide_question_en: str | None = Field(
-        None, description="If intent guide_question: the question rewritten in English for retrieval."
+        None,
+        description="If intent guide_question: a short English search query naming the guide topic, in the words "
+        "a travel guide uses. Keep the city and every specific place the user names (airport, station, "
+        "landmark); drop filler such as 'first-time tourist' or 'describe briefly'. Examples: 'where to stay "
+        "in Barcelona: districts and neighbourhoods', 'Heathrow airport to central London: transport options', "
+        "'Cairo visa and entry requirements'.",
     )
     guide_city_en: str | None = None
     lookup_cities_en: list[str] = Field(
@@ -101,6 +106,9 @@ Rules:
   is NOT permanent (explicitly_permanent=false).
 - preference_confirmation: only if the assistant just asked whether to remember a preference.
 - booking_request: the user asks to actually book/buy/reserve/pay.
+- guide_question: a descriptive question about a place (neighbourhoods, where to stay, getting in/around,
+  entry rules, safety). Put the city in guide_city_en. It is NOT plan_trip unless the user also asks for a
+  vacation to be planned.
 - Direct questions (answered with tools, without planning a whole vacation):
   - weather_question: only the weather/forecast (e.g. "cum va fi vremea la Barcelona între 4 și 8 ianuarie").
   - calendar_check: whether the user is free / what is in their calendar for some dates.

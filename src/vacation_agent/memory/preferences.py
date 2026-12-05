@@ -46,6 +46,12 @@ async def save_user_preference(user_id: str, text: str, category: str = "general
     return {"ok": True, "saved": added, "text": text, "category": category}
 
 
+async def delete_user_preferences(user_id: str) -> dict[str, Any]:
+    """Forget every long-term preference of this user. Only call when the user asked to be forgotten."""
+    removed = get_store().clear_preferences(user_id)
+    return {"ok": True, "user_id": user_id, "deleted": removed}
+
+
 get_preferences_tool = StructuredTool.from_function(
     coroutine=get_user_preferences,
     name="get_user_preferences",
@@ -59,7 +65,14 @@ save_preference_tool = StructuredTool.from_function(
     args_schema=SavePreferenceInput,
 )
 
-MEMORY_TOOLS = {t.name: t for t in (get_preferences_tool, save_preference_tool)}
+delete_preferences_tool = StructuredTool.from_function(
+    coroutine=delete_user_preferences,
+    name="delete_user_preferences",
+    description=(delete_user_preferences.__doc__ or "").strip(),
+    args_schema=GetPreferencesInput,
+)
+
+MEMORY_TOOLS = {t.name: t for t in (get_preferences_tool, save_preference_tool, delete_preferences_tool)}
 
 
 def prefers_direct_flights(preferences: list[dict]) -> bool:

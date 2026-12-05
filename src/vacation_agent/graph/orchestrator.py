@@ -78,6 +78,7 @@ CORE_TRIP_FIELDS = (
     "children",
     "budget",
 )
+DESTINATION_FIELDS = ("destination", "destination_kind", "destination_city_en", "candidate_cities_en")
 
 
 def today() -> date:
@@ -166,6 +167,12 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     if intents & {"weather_question", "calendar_check"}:
         intents.discard("guide_question")  # forecasts and calendars come from tools, never from the guides
     trip_update = analysis.trip.model_dump()
+    guide_city = analysis.guide_city_en or trip_update.get("destination_city_en")
+    if "guide_question" in intents and not intents & {"plan_trip", "booking_request", *LOOKUP_INTENTS}:
+        # Naming a city in a guide question is not a trip request: it must neither start the planning
+        # (and its clarification questions) nor replace the destination of a trip being planned.
+        for field in DESTINATION_FIELDS:
+            trip_update[field] = [] if field == "candidate_cities_en" else None
     new_req = merge_request(req, trip_update)
     trip_mentioned = any(trip_update.get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS)
 
@@ -211,7 +218,12 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
 
     # ---- user control over memory
     if "forget_preferences" in intents:
-        get_store().clear_preferences(user_id)
+        # Through the tool runner, so the erasure is visible in the conversation's tool trajectory.
+        batch = await run_tools(
+            [ToolRequest("delete_user_preferences", {"user_id": user_id})],
+            "The user asked to be forgotten: deleting the stored preferences.",
+        )
+        messages += batch.messages
         prefs, pending = [], None
         parts.append("Am șters toate preferințele pe care le aveam reținute despre dvs.")
     elif "show_preferences" in intents:
@@ -228,7 +240,7 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
 
     # ---- descriptive questions -> RAG
     if "guide_question" in intents and analysis.guide_question_en:
-        city = analysis.guide_city_en or new_req.get("destination_city_en")
+        city = guide_city or new_req.get("destination_city_en")
         batch = await run_tools(
             [ToolRequest("search_travel_guide", {"query": analysis.guide_question_en, "city": city})],
             "Descriptive question: searching the travel guides.",
