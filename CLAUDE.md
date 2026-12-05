@@ -115,7 +115,7 @@ nodes. The module docstring contains the flow diagram.
 
 The corpus updates itself:
 - The API server starts `rag/refresh.refresh_loop` as a background task. It runs every
-  `CORPUS_REFRESH_DAYS` (default 7; 0 disables it) and needs `WIKIMEDIA_CONTACT`.
+  `CORPUS_REFRESH_DAYS` (default 120, about 4 months; 0 disables it) and needs `WIKIMEDIA_CONTACT`.
 - Each run makes one revision check for all 10 pages, then re-downloads and re-indexes only the changed
   cities.
 - Chunk ids are `city|rev<id>|n`. New chunks are added before the stale ones are deleted.
