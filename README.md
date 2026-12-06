@@ -8,7 +8,7 @@ decision with consequences. It answers destination questions from Wikivoyage gui
 remembers user preferences across conversations, but only after the user explicitly agrees.
 
 Stack: Python 3.11+, FastAPI, LangGraph (SQLite checkpoints, `interrupt()`), Google Gemini through LangChain,
-Chroma with local sentence-transformers embeddings, SQLite long-term memory, LangSmith tracing, PDM and Docker.
+Chroma with Gemini embeddings, SQLite long-term memory, LangSmith tracing, PDM and Docker.
 
 ## Components
 
@@ -18,7 +18,7 @@ The brief asks for 4 of 5 components. This project implements these four:
 |---|---|---|
 | Tools | 13 tools with Pydantic input schemas, each returning `{"ok": bool, ...}`. The LLM chooses the searches; a single runner executes them in parallel batches, retries once, and records every call in the history. | `tools/`, `graph/search.py`, `graph/lookup.py` |
 | Human-in-the-Loop | LangGraph `interrupt()` before each decision with consequences: destination choice, accepting flights with stops, budget overrun, variant choice, final approval (calendar insert). Resumes with `Command(resume=...)`. | `graph/orchestrator.py`, `api/app.py` |
-| RAG | Wikivoyage guides for 10 cities, chunked by section and embedded locally with a multilingual model. Retrieval is filtered by city with a relevance threshold. Answers cite revision permalinks, and the agent says so when a city or topic is outside the corpus. | `rag/` |
+| RAG | Wikivoyage guides for 10 cities, chunked by section and embedded with Gemini `gemini-embedding-001` (the index ships as a snapshot, so the server runs no model). Retrieval is filtered by city with a relevance threshold. Answers cite revision permalinks, and the agent says so when a city or topic is outside the corpus. | `rag/` |
 | Memory | Short-term: the checkpointed `TripState` per conversation. Long-term: preferences per `user_id` in SQLite, saved only after an explicit "yes"; users can list or erase them, in chat or through the API. | `graph/state.py`, `memory/` |
 
 Multi-agent is deliberately **not** implemented. The system is a single agent: one graph, one bounded
@@ -51,13 +51,13 @@ The project rules (tool-grounded prices, booking honesty, HITL, tests) are in
 
 ```bash
 pip install pdm            # once
-pdm install                # .venv with runtime + dev dependencies (CPU-only torch)
+pdm install                # .venv with runtime + dev dependencies
 cp .env.example .env       # set GOOGLE_API_KEY (everything else has defaults)
-pdm run ingest             # index resources/corpus into Chroma (~1.5 min on CPU)
+pdm run ingest --from-snapshot   # load the committed RAG index (rag_index/) into Chroma, no API call
 pdm run serve              # http://localhost:8000 (chat UI) and http://localhost:8000/docs
 ```
 
-Docker (the image bakes in the embedding model and the RAG index; keys are injected at runtime):
+Docker (the image bakes in the RAG index from rag_index/, with no API call; keys are injected at runtime):
 
 ```bash
 docker build -t vacation-agent .
@@ -99,7 +99,7 @@ active profile. The main settings:
 - `DATA_DIR` holds the checkpoints, long-term memory and the Chroma index.
 - `DATABASE_URL` (optional): Postgres for checkpoints, preferences and the conversation index instead of SQLite;
   required when several instances serve the API. Startup fails if it is set but unreachable.
-- `EMBEDDING_MODEL`, `RAG_TOP_K`, `RAG_MAX_DISTANCE`.
+- `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `RAG_TOP_K`, `RAG_MAX_DISTANCE`, `RAG_RUNNER_UP_MARGIN`.
 - `WIKIMEDIA_CONTACT` is required by Wikimedia's robot policy for `fetch-corpus` and the background refresh.
   `CORPUS_REFRESH_DAYS` defaults to 120; 0 disables the refresh.
 - LangSmith: `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, plus either `LANGSMITH_AGENT_ID` with
@@ -118,8 +118,8 @@ requirements, see the Egypt article" is the guide's whole answer).
 
 ```bash
 pdm run fetch-corpus [--force]     # download the guides (needs WIKIMEDIA_CONTACT)
-pdm run ingest [--reset]           # chunk + embed into Chroma (--reset after changing EMBEDDING_MODEL)
-pdm run refresh-corpus [--force]   # re-download + re-index only the guides whose revision changed
+pdm run ingest [--reset]           # chunk + embed with Gemini, write rag_index/ (commit it; --reset after a model change)
+pdm run refresh-corpus [--force]   # re-download + re-index only the guides whose revision changed (updates rag_index/)
 pdm run calibrate-rag              # check RAG_MAX_DISTANCE against the index (after a corpus/model change)
 ```
 
@@ -153,7 +153,7 @@ src/vacation_agent/
   graph/       orchestrator (StateGraph), search loop, direct lookups, planning rules, requirements, state
   tools/       mock-API client (OAuth, retry, mirror fallback), travel tools, tool runner
   memory/      SQLite store (preferences, conversation index) and preference tools
-  rag/         corpus fetch, ingest, retriever, local embeddings, background refresh
+  rag/         corpus fetch, ingest, index snapshot, retriever, Gemini embeddings, background refresh
   conversation.py   turn analysis, HITL answer interpretation, clarifications, guide answers
   llm.py            Gemini with a model fallback chain
 tests/         offline test suite

@@ -20,8 +20,6 @@ dependencies = [
     "langchain-chroma>=0.2",
     "chromadb>=0.5",
     "langchain-text-splitters>=0.3",
-    "sentence-transformers==5.1.2",
-    "torch>=2.4",
     "langgraph-checkpoint-postgres>=2.0",
     "psycopg[binary,pool]>=3.2",
 ]
@@ -40,13 +38,6 @@ build-backend = "pdm.backend"
 
 [tool.pdm]
 distribution = true
-
-# CPU-only PyTorch (sentence-transformers runs on CPU; avoids multi-GB CUDA wheels in Docker)
-[[tool.pdm.source]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-include_packages = ["torch"]
-exclude_packages = ["*"]
 
 [tool.pdm.scripts]
 serve = "uvicorn vacation_agent.api.app:app --host 0.0.0.0 --port 8000 --reload"

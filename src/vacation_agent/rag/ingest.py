@@ -305,13 +305,26 @@ def build_index(corpus: Path, reset: bool = False, cities: set[str] | None = Non
 
 
 def main() -> None:
+    from vacation_agent.rag.snapshot import export_snapshot, load_snapshot
+
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=Path, default=get_settings().corpus_dir)
     parser.add_argument("--reset", action="store_true", help="Drop the existing collection first.")
+    parser.add_argument(
+        "--from-snapshot",
+        action="store_true",
+        help="Load the committed snapshot instead of embedding the corpus (image build: no API key needed).",
+    )
     args = parser.parse_args()
+    if args.from_snapshot:
+        n = load_snapshot(corpus=args.corpus)
+        print(f"Loaded {n} chunks from {get_settings().rag_snapshot_file}")
+        return
     n = build_index(args.corpus, reset=args.reset)
-    print(f"Indexed {n} chunks from {args.corpus}")
+    written = export_snapshot(corpus=args.corpus)
+    print(f"Indexed {n} chunks from {args.corpus}; snapshot of {written} chunks: {get_settings().rag_snapshot_file}")
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ def test_prod_profile_layers_under_dotenv_and_real_env(project, monkeypatch):
     assert s.rag_top_k == 4  # .env beats the profile
     assert s.google_api_key == "secret-from-dotenv"  # secret only in .env
     assert s.corpus_refresh_days == 7  # real env beats both files
-    assert s.rag_max_distance == 0.45  # code default
+    assert s.rag_max_distance == 0.33  # code default
     # Exported for libraries that read os.environ only (LangSmith)
     assert os.environ["LANGSMITH_AGENT_ENVIRONMENT"] == "prod"
     assert os.environ["CORPUS_REFRESH_DAYS"] == "7"

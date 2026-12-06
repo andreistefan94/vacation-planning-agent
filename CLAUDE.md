@@ -48,7 +48,9 @@ pdm run pytest tests/test_api_flows.py::test_full_trip_with_hitl_choices_and_cal
 pdm run lint / pdm run fmt       # ruff check / ruff format
 pdm run fetch-corpus [--force]   # download the CORPUS_PAGES guides (default: the 10 course cities) as resources/corpus/<city>.json
                                  # (needs WIKIMEDIA_CONTACT in .env - Wikimedia robot policy)
-pdm run ingest [--reset]         # chunk + embed resources/corpus into Chroma (local model, ~1.5 min on CPU)
+pdm run ingest [--reset]         # chunk + embed resources/corpus into Chroma with Gemini (~45 s, needs
+                                 # GOOGLE_API_KEY) and write the committed snapshot rag_index/*.json.gz
+pdm run ingest --from-snapshot   # load rag_index/ into Chroma with no API call (what the image build runs)
 pdm run refresh-corpus [--force] # download + re-index only guides whose Wikivoyage revision changed
 pdm run calibrate-rag            # distances of standard relevant/unrelated probes vs RAG_MAX_DISTANCE
 pdm run graph                    # print the LangGraph as mermaid
@@ -120,20 +122,30 @@ nodes. The module docstring contains the flow diagram.
   Postgres tests in `tests/test_storage.py` run only with `TEST_DATABASE_URL` (local `postgres:16` container).
   On Windows psycopg async needs a `SelectorEventLoop` (the tests set it; the image runs on Linux).
 - **RAG:** `rag/ingest.py` splits on section headings, then by size, with `city/section/source_url/license`
-  metadata. Embeddings come from `rag/embeddings.py`: local sentence-transformers
-  `paraphrase-multilingual-MiniLM-L12-v2` by default, on CPU torch from the pytorch-cpu PDM source, so
-  Romanian queries work too. The model is set by `EMBEDDING_MODEL`; each model gets its own Chroma
-  collection (`Settings.collection_name`), so changing the model requires `ingest --reset`.
+  metadata. Embeddings come from `rag/embeddings.py`: Gemini `gemini-embedding-001` through the API (same
+  `GOOGLE_API_KEY` as the LLM), 768 dimensions (`EMBEDDING_DIMENSIONS`), task types RETRIEVAL_DOCUMENT /
+  RETRIEVAL_QUERY, L2-normalized in the wrapper, retried `EMBEDDING_ATTEMPTS` times. The client is created on
+  the first embedding call, so opening the index needs no key. No model runs in the server: the former local
+  sentence-transformers model with torch took ~750 MiB and got the 1 GiB live instances killed (idle RSS
+  ~830 MiB before, ~180 MiB now). Each model and size gets its own Chroma collection
+  (`Settings.collection_name`), so changing either requires `ingest --reset`.
+- **Index snapshot:** the image build has no API key, so it cannot embed the corpus. `pdm run ingest` writes
+  `rag_index/<collection>.json.gz` (chunks, metadata, float32 vectors, the guide revisions it was built from;
+  reproducible bytes) and the image loads it with `ingest --from-snapshot`, without any API call. Commit the
+  snapshot after every `ingest`; `refresh-corpus` re-exports it when guides changed. A snapshot whose
+  revisions differ from `resources/corpus` is refused, and `test_committed_snapshot_matches_the_corpus` fails.
 - Every non-empty section becomes a chunk, however short; only a splitter's short tail is appended to the
   previous piece. Do not merge short sections into neighbours: it dilutes their embedding (measured with
-  `calibrate-rag`: Cairo's visa pointer fell from distance 0.10 to 0.28).
+  `calibrate-rag` on the former local model: Cairo's visa pointer fell from distance 0.10 to 0.28).
 - The covered cities come from the corpus files (`rag/catalog.py`: `corpus_catalog`, `canonical_city`), never
   from a list in the code. `CORPUS_PAGES` only says what `fetch-corpus` downloads; `CITY_ALIASES` only adds
   spellings (Romanian exonyms).
-- `rag/retriever.py` filters by city, takes the `RAG_TOP_K` (6) nearest chunks and drops those farther than
-  `RAG_MAX_DISTANCE` (0.45). The two go together: the threshold removes the noise, so top-k can be wide enough to
-  keep runners-up (Heathrow Express is 5th for the official airport_transfer question). Check both with
-  `pdm run calibrate-rag` after changing the corpus or the embedding model.
+- `rag/retriever.py` filters by city and takes the `RAG_TOP_K` (6) nearest chunks; `relevant_hits` then
+  applies `RAG_MAX_DISTANCE` (0.33) to the best chunk only (over it: the guides do not answer) and keeps the
+  runners-up within `RAG_RUNNER_UP_MARGIN` (0.04) of the best. Gemini puts a city's passages in a narrow band
+  (official questions' best at 0.24-0.32, Paris cancellation/insurance from 0.336), so a fixed cut-off per
+  chunk would drop runners-up such as Heathrow Express (4th-5th for airport_transfer) on a small rewording.
+  Check with `pdm run calibrate-rag` after changing the corpus or the embedding model.
 - Custom judge scenario sets (community format) live in `docs/scenario_sets/`; validate them with
   `POST <judge-v2>/scenario-sets/validate` (dry run, publishes nothing).
 

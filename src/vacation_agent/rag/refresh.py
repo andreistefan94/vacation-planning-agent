@@ -190,6 +190,10 @@ def main() -> None:
         return
     state = refresh_corpus(force=args.force)
     print(f"Changed: {', '.join(state['changed']) or 'none'}")
+    if state["changed"]:  # keep the committed snapshot in step with the re-downloaded guides
+        from vacation_agent.rag.snapshot import export_snapshot
+
+        print(f"Snapshot of {export_snapshot()} chunks: {get_settings().rag_snapshot_file}")
 
 
 if __name__ == "__main__":

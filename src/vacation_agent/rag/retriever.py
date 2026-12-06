@@ -56,6 +56,22 @@ class GuideSearchInput(BaseModel):
     city: str | None = Field(default=None, description="Restrict to one destination city (English name, e.g. 'Rome').")
 
 
+def relevant_hits(hits: list[tuple[Any, float]], max_distance: float, margin: float) -> list[tuple[Any, float]]:
+    """The hits worth showing: none when even the best one is farther than ``max_distance`` (the guides do not
+    answer the question), otherwise every hit within ``margin`` of the best.
+
+    The threshold decides *whether* the guides answer; the margin keeps the runners-up of the same answer. Gemini
+    puts most passages of a city in a narrow distance band, so one fixed cut-off for every hit would drop useful
+    runners-up (Heathrow Express is 4th-5th for the official airport_transfer question) on a small rewording.
+    """
+    if not hits:
+        return []
+    best = min(distance for _, distance in hits)
+    if best > max_distance:
+        return []
+    return [(doc, distance) for doc, distance in hits if distance <= best + margin]
+
+
 async def search_travel_guide(query: str, city: str | None = None) -> dict[str, Any]:
     """Search the Wikivoyage travel guides (static info: neighbourhoods, getting around, entry rules, safety).
 
@@ -80,9 +96,7 @@ async def search_travel_guide(query: str, city: str | None = None) -> dict[str, 
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"Guide search failed: {exc}"}
     results = []
-    for doc, distance in hits:
-        if distance > s.rag_max_distance:
-            continue
+    for doc, distance in relevant_hits(hits, s.rag_max_distance, s.rag_runner_up_margin):
         md = doc.metadata
         results.append(
             {
