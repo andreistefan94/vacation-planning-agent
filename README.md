@@ -64,6 +64,9 @@ docker build -t vacation-agent .
 docker run -p 8000:8000 --env-file .env vacation-agent
 ```
 
+Several instances (the Devmind live deployment): set `DATABASE_URL` to a shared Postgres (e.g. Neon) in the
+runtime environment, so every instance sees every conversation and preference, and set `CORPUS_REFRESH_DAYS=0`.
+
 ## API
 
 | Endpoint | Purpose |
@@ -84,6 +87,8 @@ All settings are in `.env` (see [.env.example](.env.example)). The main ones:
 - Latency bounds: `LLM_TIMEOUT_S`, `SEARCH_LLM_BUDGET_S`, `ITINERARY_LLM_BUDGET_S` (the judge flags turns over 45 s).
 - `MOCK_API_BASE_URL` and `MOCK_API_FALLBACK_URL` (mirror), OAuth client id and secret.
 - `DATA_DIR` holds the checkpoints, long-term memory and the Chroma index.
+- `DATABASE_URL` (optional): Postgres for checkpoints, preferences and the conversation index instead of SQLite;
+  required when several instances serve the API. Startup fails if it is set but unreachable.
 - `EMBEDDING_MODEL`, `RAG_TOP_K`, `RAG_MAX_DISTANCE`.
 - `WIKIMEDIA_CONTACT` is required by Wikimedia's robot policy for `fetch-corpus` and the background refresh.
   `CORPUS_REFRESH_DAYS` defaults to 120; 0 disables the refresh.

@@ -27,10 +27,11 @@ from vacation_agent.api.schemas import (
 )
 from vacation_agent.config import get_settings
 from vacation_agent.graph.orchestrator import build_graph
+from vacation_agent.memory.checkpointer import open_checkpointer
 from vacation_agent.memory.store import get_store
 from vacation_agent.rag.refresh import load_state as corpus_refresh_state
 from vacation_agent.rag.refresh import refresh_loop
-from vacation_agent.rag.retriever import index_size
+from vacation_agent.rag.retriever import index_size, warm_up_embeddings
 
 log = logging.getLogger(__name__)
 
@@ -123,14 +124,15 @@ def create_app(service: ChatService | None = None) -> FastAPI:
             app.state.service = service
             yield
             return
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-
         settings = get_settings()
-        async with AsyncSqliteSaver.from_conn_string(str(settings.checkpoint_db)) as saver:
+        # SQLite in DATA_DIR, or Postgres shared by all instances when DATABASE_URL is set (fails fast if down).
+        async with open_checkpointer(settings) as saver:
+            await asyncio.to_thread(get_store)  # open the preference store now, so a bad DATABASE_URL stops startup
             app.state.service = ChatService(build_graph(saver))
             # Load the embedding model + open the index now, not on the first guide question.
             chunks = await asyncio.to_thread(index_size)
             log.info("RAG index: %d chunks in collection %s", chunks, settings.collection_name)
+            await asyncio.to_thread(warm_up_embeddings)
             refresher = asyncio.create_task(refresh_loop(), name="corpus-refresh")
             try:
                 yield

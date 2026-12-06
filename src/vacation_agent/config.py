@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     corpus_dir: Path = Path("resources/corpus")
     ui_dir: Path = Path("resources/ui")  # course-provided chat UI, served at "/"
+    # Shared Postgres for checkpoints, preferences and the conversation index (live runs several instances).
+    # Empty: SQLite files in DATA_DIR. Secret: never log it.
+    database_url: str = ""
+    pg_pool_max: int = 10  # max connections per pool and instance (checkpointer and store each have one)
 
     # RAG
     wikimedia_contact: str = ""  # email or URL sent in the User-Agent when downloading the corpus

@@ -115,6 +115,22 @@ def refresh_corpus(corpus: Path | None = None, force: bool = False) -> dict[str,
     return state
 
 
+def seed_state(corpus: Path | None = None) -> dict[str, Any]:
+    """Record the guides just indexed (at image build) as current, so a fresh container does not refresh
+    them at startup: the first refresh is then due CORPUS_REFRESH_DAYS after the build."""
+    corpus = corpus or get_settings().corpus_dir
+    state = {
+        "last_run": datetime.now(UTC).isoformat(timespec="seconds"),
+        "status": "ok",
+        "changed": [],
+        "revisions": local_revisions(corpus),
+        "seeded": True,
+    }
+    save_state(state)
+    log.info("Corpus refresh state seeded from %d local guides", len(state["revisions"]))
+    return state
+
+
 async def refresh_loop() -> None:
     """Background task started by the API server; runs ``refresh_corpus`` every CORPUS_REFRESH_DAYS."""
     settings = get_settings()
@@ -156,7 +172,14 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true", help="Re-download and re-index every guide.")
+    parser.add_argument(
+        "--seed", action="store_true", help="Only mark the local guides as current (used at image build, offline)."
+    )
     args = parser.parse_args()
+    if args.seed:
+        state = seed_state()
+        print(f"Seeded: {len(state['revisions'])} guides")
+        return
     state = refresh_corpus(force=args.force)
     print(f"Changed: {', '.join(state['changed']) or 'none'}")
 
