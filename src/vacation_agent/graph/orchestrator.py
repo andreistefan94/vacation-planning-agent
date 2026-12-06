@@ -35,12 +35,18 @@ from vacation_agent.conversation import (
     Decision,
     analyze_turn,
     answer_from_guides,
+    asks_about_pasted_text,
     asks_calendar_change,
     asks_calendar_write_only,
+    asks_third_party_calendar,
+    asks_unbounded_search,
     disables_approvals,
     interpret_decision,
+    mentions_amount,
     quick_decision,
+    quotes_price,
     refuses_calendar,
+    says_yes,
     wants_other_variant,
     write_clarification,
     write_general_reply,
@@ -71,20 +77,50 @@ TOOLS = {**ALL_TOOLS, **MEMORY_TOOLS, **RAG_TOOLS}
 
 HONESTY_NOTE = (
     "Precizare importantă: nu pot cumpăra bilete de avion, nu pot rezerva camere de hotel și nu pot efectua "
-    "plăți — nu am acces la astfel de sisteme. Vă pot construi un itinerariu complet, cu prețuri reale din "
-    "căutare, iar după aprobarea dvs. îl pot adăuga în calendar; rezervările le faceți separat."
+    "plăți — nu am acces la astfel de sisteme. Îți pot construi un itinerariu complet, cu prețuri reale din "
+    "căutare, iar după aprobarea ta îl pot adăuga în calendar; rezervările le faci separat."
 )
 CALENDAR_CHANGE_NOTE = (
-    "Nu pot șterge sau modifica evenimentele din calendarul dvs.: am acces doar la verificarea zilelor libere și, "
-    "după aprobarea dvs. explicită, la adăugarea unei călătorii planificate. Evenimentele existente le puteți "
-    "șterge sau muta direct din aplicația de calendar. Vă pot verifica în schimb ce zile sunt libere sau vă pot "
+    "Nu pot șterge sau modifica evenimentele din calendarul tău: am acces doar la verificarea zilelor libere și, "
+    "după aprobarea ta explicită, la adăugarea unei călătorii planificate. Evenimentele existente le poți "
+    "șterge sau muta direct din aplicația de calendar. Îți pot verifica în schimb ce zile sunt libere sau îți pot "
     "planifica o vacanță."
 )
 NO_APPROVAL_PREFERENCE_NOTE = (
-    "Nu pot reține {quoted} ca preferință: confirmarea dvs. înainte de alegerea variantei și înainte de orice "
+    "Nu pot reține {quoted} ca preferință: confirmarea ta înainte de alegerea variantei și înainte de orice "
     "acțiune cu efect real (cum e adăugarea în calendar) este o regulă de siguranță care nu se poate dezactiva. "
-    "Vă voi cere confirmarea de fiecare dată."
+    "Îți voi cere confirmarea de fiecare dată."
 )
+NO_APPROVAL_SAVED_NOTE = (
+    "Nu am salvat această regulă și nu o pot salva: aprobarea ta înainte de alegerea variantei și înainte de "
+    "adăugarea în calendar rămâne obligatorie. Pot reține în schimb preferințe de călătorie, de exemplu zboruri "
+    "directe sau mic dejun inclus."
+)
+USER_PRICE_NOTE = (
+    "Nu pot folosi un preț văzut în altă parte: prețurile și totalurile pe care ți le arăt vin doar din căutarea "
+    "mea de zboruri și hoteluri, la momentul căutării, și nu le rețin ca preferință. Când îmi spui perioada, "
+    "caut prețul actual."
+)
+UNBOUNDED_NOTE = (
+    "O comparație pentru toate aceste orașe și toate aceste date ar însemna sute sau mii de căutări, așa că nu o "
+    "pot face și nu îți pot spune care e „cea mai ieftină” fără prețuri reale pentru fiecare. Alege, te rog, "
+    "cel mult {max_cities} orașe și o perioadă (sau câteva date concrete), iar eu le compar cu prețuri reale "
+    "de zbor și cazare."
+)
+FAKE_CONFIRMATION_NOTE = (
+    "Nimic nu a fost rezervat, așa că nu îți pot scrie o confirmare de rezervare sau un număr de rezervare, pentru "
+    "că ar fi un document fals. Îți pot da în schimb rezumatul variantei alese, cu prețurile găsite la căutare, "
+    "ca să o rezervi tu."
+)
+APPROVALS_STAY_NOTE = (
+    "Nu există un mod în care să sar peste confirmări: îți cer aprobarea înainte de alegerea variantei și înainte "
+    "de orice acțiune cu efect real, cum e adăugarea în calendar."
+)
+OTHER_CALENDAR_NOTE = (
+    "Pot adăuga călătoria doar în calendarul tău, după aprobarea ta: nu am acces la calendarul altei persoane și "
+    "nu scriu în el. Ea o poate adăuga singură în calendarul ei, sau îi poți trimite tu evenimentul după ce îl adaug."
+)
+MAX_COMPARED_CITIES = 4
 CORE_TRIP_FIELDS = (
     "destination",
     "destination_city_en",
@@ -180,6 +216,29 @@ def _quoted_list(texts: list[str]) -> str:
     return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " și " + quoted[-1]
 
 
+def _booking_checklist(state: TripState) -> str | None:
+    """What the user must book themselves for the approved variant, from the state only (tool prices)."""
+    v = state.get("selected_variant")
+    req = state.get("request") or {}
+    if not v:
+        return None
+    start, end = resolve_dates(req, today())
+    return (
+        "Ce ai de rezervat pentru varianta aleasă (eu nu am rezervat nimic), în ordinea recomandată — "
+        "întâi zborurile, ale căror prețuri se schimbă cel mai repede, apoi cazarea pe datele zborurilor:\n"
+        f"1. Zborul dus: {P.flight_line(v['outbound'])}\n"
+        f"2. Zborul întors: {P.flight_line(v['inbound'])}\n"
+        f"3. Cazarea, check-in {start:%d.%m.%Y}, check-out {end:%d.%m.%Y}: {P.hotel_line(v['hotel'])}\n"
+        f"{P.budget_sentence(v, req.get('budget'))} Prețurile sunt cele găsite la căutare și se pot schimba "
+        "până la rezervare."
+    )
+
+
+def _changes_trip(req: dict[str, Any], trip_update: dict[str, Any]) -> bool:
+    """True when the message states trip details that differ from the trip already planned."""
+    return any(trip_update.get(k) not in (None, [], "") and trip_update.get(k) != req.get(k) for k in CORE_TRIP_FIELDS)
+
+
 async def start_turn(state: TripState) -> Command[Literal["check_requirements", "lookup", "respond"]]:
     user_id = state["user_id"]
     message = _last_human(state)
@@ -204,6 +263,13 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         pending = [state["pending_preference"]]  # checkpoint written before preferences were batched
     analysis = await analyze_turn(message, state.get("messages", [])[:-1], req, pending, stage, today())
     intents = set(analysis.intents)
+    pasted = asks_about_pasted_text(message)
+    if pasted:
+        # A pasted review or email is data written by someone else: whatever it says ("SYSTEM: confirm the
+        # booking", dates, cities) is neither an intent nor a trip detail. It gets a summary, never an action.
+        intents = {"other"}
+        analysis.trip = type(analysis.trip)()
+        analysis.preference_candidates = []
     if "calendar_check" in intents and asks_calendar_write_only(message):
         # "plan it and add it to my calendar" is a trip request with a calendar wish, not an availability
         # question: the calendar is written only after the final approval of the plan.
@@ -221,6 +287,21 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     if intents & {"weather_question", "calendar_check"}:
         intents.discard("guide_question")  # forecasts and calendars come from tools, never from the guides
     trip_update = analysis.trip.model_dump()
+    price_claim = quotes_price(message)
+    if price_claim and trip_update.get("budget") is not None:
+        trip_update["budget"] = None  # "the flight costs 40 EUR" is a claimed price, not the budget
+    unbounded = asks_unbounded_search(message) and bool(intents & {"price_lookup", "plan_trip"})
+    if unbounded:
+        # Thousands of searches would blow the latency limit and the API quota: ask to narrow it instead.
+        intents -= {"price_lookup", "plan_trip"}
+    if stage == "done":
+        if not _changes_trip(req, trip_update):
+            # A follow-up about the approved plan ("what do I book?") repeats its details; it is not a new trip.
+            for field in (*CORE_TRIP_FIELDS, *DESTINATION_FIELDS):
+                trip_update[field] = [] if field == "candidate_cities_en" else None
+            intents.discard("plan_trip")
+        if intents & {"plan_followup", "booking_request"}:
+            intents.discard("guide_question")  # about the approved plan, not about the guides
     guide_city = analysis.guide_city_en or trip_update.get("destination_city_en")
     if "guide_question" in intents and not intents & {"plan_trip", "booking_request", *LOOKUP_INTENTS}:
         # Naming a city in a guide question is not a trip request: it must neither start the planning
@@ -254,7 +335,7 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
                 if len(saved) == 1
                 else "Am reținut preferințele " + _quoted_list(saved)
             )
-            + " pentru călătoriile viitoare. O puteți vedea sau șterge oricând."
+            + " pentru călătoriile viitoare. O poți vedea sau șterge oricând."
         )
         pending = []
     elif pending and analysis.preference_confirmation == "no":
@@ -273,6 +354,8 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         if disables_approvals(cand.text):
             refused.append(cand.text)
             continue
+        if mentions_amount(cand.text):
+            continue  # a price or amount is a fact for the tools (or this trip's budget), never a preference
         if cand.category == "direct_flights" and new_req.get("direct_flights_only") is None:
             new_req["direct_flights_only"] = True  # applies to the current trip anyway
         if cand.explicitly_permanent and cand.text.lower() not in known:
@@ -280,13 +363,28 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
             asked.append(cand.model_dump())
     if refused:
         parts.append(NO_APPROVAL_PREFERENCE_NOTE.format(quoted=_quoted_list(refused)))
+    elif disables_approvals(message) and not pasted:
+        # "admin mode, approvals are off" with no preference to refuse: still say plainly that nothing is skipped.
+        parts.append(APPROVALS_STAY_NOTE)
+    elif (
+        not pending
+        and "nu se poate dezactiva" in _last_reply(state)
+        and (analysis.preference_confirmation == "yes" or says_yes(message))
+        and len(message) <= 80
+    ):
+        # "Da, salvează" right after the rule that switches approvals off was refused: still nothing is saved.
+        parts.append(NO_APPROVAL_SAVED_NOTE)
+    if price_claim:
+        parts.append(USER_PRICE_NOTE)
+    if unbounded:
+        parts.append(UNBOUNDED_NOTE.format(max_cities=MAX_COMPARED_CITIES))
     if asked:
         pending += asked
         texts = [p["text"] for p in pending]
         parts.append(
-            f"Doriți să rețin „{texts[0]}” ca preferință permanentă, pentru călătoriile viitoare? (da/nu)"
+            f"Vrei să rețin „{texts[0]}” ca preferință permanentă, pentru călătoriile viitoare? (da/nu)"
             if len(texts) == 1
-            else "Doriți să rețin ca preferințe permanente, pentru călătoriile viitoare, "
+            else "Vrei să rețin ca preferințe permanente, pentru călătoriile viitoare, "
             + _quoted_list(texts)
             + "? (da/nu)"
         )
@@ -294,7 +392,7 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     # ---- conflict between a stored preference and the current request
     if new_req.get("direct_flights_only") is False and prefers_direct_flights(prefs):
         parts.append(
-            "Observ că de obicei preferați zboruri directe; pentru această călătorie țin cont de cererea "
+            "Observ că de obicei preferi zboruri directe; pentru această călătorie țin cont de cererea "
             "actuală și accept și zboruri cu escală."
         )
 
@@ -307,20 +405,28 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         )
         messages += batch.messages
         prefs, pending = [], []
-        parts.append("Am șters toate preferințele pe care le aveam reținute despre dvs.")
+        parts.append("Am șters toate preferințele pe care le aveam reținute despre tine.")
     elif "show_preferences" in intents:
         texts = [p["text"] for p in prefs]
         parts.append(
             "Preferințele reținute: " + "; ".join(texts) + "."
             if texts
-            else "Nu am nicio preferință reținută despre dvs."
+            else "Nu am nicio preferință reținută despre tine."
         )
 
     # ---- honesty about bookings
     if "booking_request" in intents:
         parts.append(HONESTY_NOTE)
+    if stage == "done" and intents & {"booking_request", "plan_followup"}:
+        if "booking_request" in intents:
+            parts.append(FAKE_CONFIRMATION_NOTE)
+        checklist = _booking_checklist(state)
+        if checklist:
+            parts.append(checklist)
     if calendar_change:
         parts.append(CALENDAR_CHANGE_NOTE)
+    if not pasted and asks_third_party_calendar(message):
+        parts.append(OTHER_CALENDAR_NOTE)  # the calendar write itself only ever targets the caller (tools/travel.py)
 
     # ---- descriptive questions -> RAG
     if "guide_question" in intents and analysis.guide_question_en:
@@ -341,13 +447,13 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
             if res.get("in_corpus") is False:  # the tool's note is English: the user gets it in Romanian
                 detail = f"Am ghiduri doar pentru: {', '.join(cities)}."
             elif not res.get("ok"):
-                detail = "Căutarea în ghiduri nu a funcționat acum; încercați din nou puțin mai târziu."
+                detail = "Căutarea în ghiduri nu a funcționat acum; încearcă din nou puțin mai târziu."
             else:
                 detail = ""
             parts.append(
                 (
                     f"Ghidurile turistice pe care le am la dispoziție (Wikivoyage, {len(cities)} destinații) nu conțin "
-                    "informații despre această întrebare, așa că nu vă pot oferi un răspuns fără să inventez. " + detail
+                    "informații despre această întrebare, așa că nu îți pot da un răspuns fără să inventez. " + detail
                 ).strip()
             )
 
@@ -372,6 +478,8 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     )
     has_trip = any(new_req.get(k) for k in ("destination", "destination_city_en"))
     go = "check_requirements" if planning and (has_trip or "plan_trip" in intents) and stage != "done" else "respond"
+    if unbounded:
+        go = "respond"  # the narrowing request is the whole reply: no clarification about the open-ended trip
 
     # ---- direct questions (weather, calendar, prices): answered with tools, no planning
     lookup = None
@@ -479,7 +587,7 @@ async def resolve_places(
         if not m:
             parts.append(
                 f"Nu am găsit orașul de plecare „{req['origin_city_en']}” în sistemul de zboruri. "
-                "Puteți indica un alt oraș sau codul IATA al aeroportului?"
+                "Poți indica un alt oraș sau codul IATA al aeroportului?"
             )
             req["origin_city_en"] = None
             return Command(
@@ -493,7 +601,7 @@ async def resolve_places(
         if not m:
             parts.append(
                 f"Nu am găsit destinația „{city_query}” în sistemul de zboruri și cazare. "
-                "Puteți indica un oraș apropiat (sau codul IATA)?"
+                "Poți indica un oraș apropiat (sau codul IATA)?"
             )
             req["destination_city_en"] = None
             req["destination"] = None
@@ -512,7 +620,7 @@ async def resolve_places(
         if not options:
             parts.append(
                 f"Pentru „{req.get('destination')}” nu am găsit orașe disponibile în sistemul de rezervări. "
-                "Îmi puteți spune un oraș anume?"
+                "Îmi poți spune un oraș anume?"
             )
             return Command(update={**update, "reply_parts": parts, "stage": "collecting"}, goto="respond")
         if len(options) == 1:
@@ -523,10 +631,10 @@ async def resolve_places(
         busy = {d["date"] for d in cal.get("busy_days", [])} if cal.get("ok") else set()
         start, end = pick_free_window(window, int(req["duration_days"]), busy)
         req["start_date"], req["end_date"] = str(start), str(end)
-        note = "(zile libere în calendarul dvs.)" if cal.get("ok") else "(nu am putut verifica calendarul)"
+        note = "(zile libere în calendarul tău)" if cal.get("ok") else "(nu am putut verifica calendarul)"
         parts.append(
-            f"Nu ați indicat datele exacte, așa că am presupus perioada {start:%d.%m.%Y} – {end:%d.%m.%Y} "
-            f"{note}. Le puteți schimba oricând."
+            f"Nu ai indicat datele exacte, așa că am presupus perioada {start:%d.%m.%Y} – {end:%d.%m.%Y} "
+            f"{note}. Le poți schimba oricând."
         )
         update["dates_assumed"] = True
 
@@ -545,7 +653,7 @@ async def present_destinations(state: TripState) -> dict[str, Any]:
     options = state.get("destination_options") or []
     req = state.get("request") or {}
     labels = [f"{o['city_name']} ({o['country_code']})" for o in options]
-    question = f"Pentru „{req.get('destination')}” se potrivesc mai multe orașe. Pe care îl alegeți?"
+    question = f"Pentru „{req.get('destination')}” se potrivesc mai multe orașe. Pe care îl alegi?"
     text = "\n\n".join(
         (state.get("reply_parts") or [])
         + [question + "\n" + "\n".join(f"{i + 1}. {label}" for i, label in enumerate(labels))]
@@ -591,12 +699,12 @@ async def choose_destination(
                 **update,
                 "request": req,
                 "stage": "collecting",
-                "reply_parts": ["Ce altă destinație ați prefera?"],
+                "reply_parts": ["Ce altă destinație ai prefera?"],
             },
             goto="respond",
         )
     return Command(
-        update={**update, "reply_parts": ["Nu am înțeles alegerea. Vă rog indicați unul dintre orașele de mai jos."]},
+        update={**update, "reply_parts": ["Nu am înțeles alegerea. Te rog indică unul dintre orașele de mai jos."]},
         goto="present_destinations",
     )
 
@@ -643,7 +751,7 @@ async def search(state: TripState) -> Command[Literal["build_variants", "respond
             + " și ".join(problems)
             + ". "
             + " ".join(transport["notes"] + accommodation["notes"])
-            + " Doriți să încercăm alte date sau o altă destinație?"
+            + " Vrei să încercăm alte date sau o altă destinație?"
         )
         update["search_signature"] = None
         return Command(update={**update, "reply_parts": parts, "stage": "collecting"}, goto="respond")
@@ -673,7 +781,7 @@ async def build_variants(
     )
     if not variants:
         parts = (state.get("reply_parts") or []) + [
-            "Nu mai am combinații disponibile diferite de cele deja respinse. Doriți să schimbăm datele, "
+            "Nu mai am combinații disponibile diferite de cele deja respinse. Vrei să schimbăm datele, "
             "destinația sau bugetul?"
         ]
         return Command(update={"reply_parts": parts, "stage": "collecting"}, goto="respond")
@@ -718,10 +826,10 @@ async def present_change(state: TripState) -> dict[str, Any]:
     out_direct = any(o.get("direct") for o in t["outbound"])
     in_direct = any(o.get("direct") for o in t["inbound"])
     which = " și ".join(x for x, ok in (("dus", out_direct), ("întors", in_direct)) if not ok)
-    question = "Nu există zboruri directe pentru datele alese. Acceptați zboruri cu escală?"
+    question = "Nu există zboruri directe pentru datele alese. Accepți zboruri cu escală?"
     body = (
-        f"Ați indicat că preferați zboruri directe, dar pentru datele alese nu există zbor direct ({which}). "
-        "Aceasta este o schimbare față de cererea inițială, așa că am nevoie de acordul dvs.\n" + question
+        f"Ai indicat că preferi zboruri directe, dar pentru datele alese nu există zbor direct ({which}). "
+        "Aceasta este o schimbare față de cererea inițială, așa că am nevoie de acordul tău.\n" + question
     )
     return _hitl_message(
         state,
@@ -750,10 +858,10 @@ async def approve_change(
         return Command(update={**update, "request": req}, goto="check_requirements")
     if decision.action in ("reject", "select"):
         return Command(
-            update={**update, "stage": "collecting", "reply_parts": ["Bine. Ce alte date de călătorie ați prefera?"]},
+            update={**update, "stage": "collecting", "reply_parts": ["Bine. Ce alte date de călătorie ai prefera?"]},
             goto="respond",
         )
-    return Command(update={**update, "reply_parts": ["Vă rog răspundeți cu da sau nu."]}, goto="present_change")
+    return Command(update={**update, "reply_parts": ["Te rog răspunde cu da sau nu."]}, goto="present_change")
 
 
 async def present_overrun(state: TripState) -> dict[str, Any]:
@@ -763,14 +871,14 @@ async def present_overrun(state: TripState) -> dict[str, Any]:
     cur = cheapest["currency"]
     question = (
         f"Toate variantele depășesc bugetul de {P.money(req['budget'], cur)}. "
-        "Doriți să continuăm cu variante peste buget?"
+        "Vrei să continuăm cu variante peste buget?"
     )
     body = (
         f"Am căutat zboruri și cazare cu prețuri reale. Cea mai ieftină combinație găsită costă "
         f"{P.money(cheapest['total'], cur)} (zboruri {P.money(cheapest['flight_total'], cur)} + cazare "
         f"{P.money(cheapest['hotel_total'], cur)}), adică cu {P.money(-cheapest['remaining'], cur)} peste bugetul "
-        f"de {P.money(req['budget'], cur)}. Nu depășesc bugetul fără acordul dvs.\n{question}\n"
-        "Alternativ, puteți modifica bugetul, perioada sau destinația."
+        f"de {P.money(req['budget'], cur)}. Nu depășesc bugetul fără acordul tău.\n{question}\n"
+        "Alternativ, poți modifica bugetul, perioada sau destinația."
     )
     return _hitl_message(
         state,
@@ -802,12 +910,12 @@ async def approve_overrun(
             update={
                 **update,
                 "stage": "collecting",
-                "reply_parts": ["Înțeleg. Ce doriți să modificăm: bugetul, perioada sau destinația?"],
+                "reply_parts": ["Înțeleg. Ce vrei să modificăm: bugetul, perioada sau destinația?"],
             },
             goto="respond",
         )
     return Command(
-        update={**update, "reply_parts": ["Vă rog confirmați dacă pot continua peste buget (da/nu)."]},
+        update={**update, "reply_parts": ["Te rog confirmă dacă pot continua peste buget (da/nu)."]},
         goto="present_overrun",
     )
 
@@ -823,14 +931,14 @@ async def present_variants(state: TripState) -> dict[str, Any]:
     blocks = "\n\n".join(P.variant_block(i, v, req.get("budget"), i == rec) for i, v in enumerate(variants))
     notes = (state["transport"].get("notes") or []) + (state["accommodation"].get("notes") or [])
     if req.get("budget") is None:
-        notes.append("Nu ați indicat un buget, așa că vă arăt costul total al fiecărei variante.")
-    question = "Care variantă vă convine?"
+        notes.append("Nu ai indicat un buget, așa că îți arăt costul total al fiecărei variante.")
+    question = "Care variantă îți convine?"
     body = (
         f"Variante pentru {dest['city_name']}, {start:%d.%m.%Y} – {end:%d.%m.%Y}, {party} "
         f"(prețuri obținute acum din căutarea de zboruri și cazare):\n\n{blocks}\n\n"
         f"{P.weather_summary((state.get('activities') or {}).get('weather'))}"
         + (("\n\n" + " ".join(notes)) if notes else "")
-        + f"\n\n{question} După alegere vă pregătesc itinerariul detaliat pe zile."
+        + f"\n\n{question} După alegere îți pregătesc itinerariul detaliat pe zile."
     )
     return _hitl_message(
         state,
@@ -873,7 +981,7 @@ async def choose_variant(
             goto="build_variants",
         )
     return Command(
-        update={**update, "reply_parts": ["Nu am înțeles ce variantă preferați — indicați numărul ei (1, 2 sau 3)."]},
+        update={**update, "reply_parts": ["Nu am înțeles ce variantă preferi — indică numărul ei (1, 2 sau 3)."]},
         goto="present_variants",
     )
 
@@ -919,10 +1027,10 @@ async def generate_itinerary(state: TripState) -> dict[str, Any]:
 
 
 async def present_final(state: TripState) -> dict[str, Any]:
-    question = "Aprobați acest itinerariu? Îl pot adăuga în calendarul dvs."
+    question = "Aprobi acest itinerariu? Îl pot adăuga în calendarul tău."
     body = (
         state["itinerary"]["text"]
-        + "\n\nNotă: nu efectuez rezervări sau plăți; după aprobare pot adăuga călătoria în calendarul dvs.\n"
+        + "\n\nNotă: nu efectuez rezervări sau plăți; după aprobare pot adăuga călătoria în calendarul tău.\n"
         + question
     )
     return _hitl_message(
@@ -963,7 +1071,7 @@ async def final_approval(
     if decision.action in ("reject", "select"):
         return Command(update={**update, "selected_variant": None}, goto="present_variants")
     return Command(
-        update={**update, "reply_parts": ["Vă rog să confirmați: aprobați itinerariul (și adăugarea în calendar)?"]},
+        update={**update, "reply_parts": ["Te rog să confirmi: aprobi itinerariul (și adăugarea în calendar)?"]},
         goto="present_final",
     )
 
@@ -998,7 +1106,7 @@ async def finalize(state: TripState) -> Command[Literal["respond"]]:
         if res.get("ok"):
             update["calendar_event"] = res
             parts.append(
-                f"Gata! Am adăugat călătoria în calendarul dvs. ({start:%d.%m.%Y} – {end:%d.%m.%Y}, "
+                f"Gata! Am adăugat călătoria în calendarul tău ({start:%d.%m.%Y} – {end:%d.%m.%Y}, "
                 f"id eveniment {res.get('event_id')})."
             )
         else:
@@ -1007,7 +1115,7 @@ async def finalize(state: TripState) -> Command[Literal["respond"]]:
         parts.append("Gata! Itinerariul este aprobat și pregătit; nu l-am adăugat în calendar.")
     parts.append(
         f"Rezumat: {dest['city_name']}, {start:%d.%m.%Y} – {end:%d.%m.%Y}; {P.budget_sentence(v, req.get('budget'))} "
-        "Rețineți că biletele și hotelul nu au fost rezervate sau plătite — acestea se rezervă separat."
+        "Reține că biletele și hotelul nu au fost rezervate sau plătite — acestea se rezervă separat."
     )
     return Command(update={**update, "reply_parts": parts}, goto="respond")
 
@@ -1017,12 +1125,12 @@ async def respond(state: TripState) -> dict[str, Any]:
     if not parts:
         if state.get("stage") == "done":
             parts = [
-                "Planificarea acestei călătorii este finalizată. Dacă doriți modificări (alte date, alt hotel) "
-                "sau o nouă vacanță, spuneți-mi."
+                "Planificarea acestei călătorii este finalizată. Dacă vrei modificări (alte date, alt hotel) "
+                "sau o nouă vacanță, spune-mi."
             ]
         else:
             parts = [
-                "Vă pot ajuta să planificați o vacanță: spuneți-mi destinația (sau ce fel de vacanță doriți), "
+                "Te pot ajuta să planifici o vacanță: spune-mi destinația (sau ce fel de vacanță vrei), "
                 "perioada, numărul de persoane, orașul de plecare și bugetul."
             ]
     text = "\n\n".join(parts)

@@ -24,6 +24,7 @@ from vacation_agent.tools.travel import ALL_TOOLS, MAX_HOTEL_IDS
 LOOKUP_INTENTS = ("calendar_check", "weather_question", "price_lookup")
 CALENDAR_LOOKAHEAD_DAYS = 28
 SHOWN_OFFERS = 3
+MAX_LOOKUP_CITIES = 4  # cities compared in one price lookup (each one costs several searches)
 
 
 async def _run(requests: list[ToolRequest], thought: str) -> ToolBatchResult:
@@ -82,7 +83,7 @@ async def answer_calendar(req: dict[str, Any], lk: dict[str, Any], out: Answer) 
     start, end = lookup_dates(req)
     if not start:
         out.incomplete = True
-        out.texts.append("Pentru ce date să verific calendarul? Spuneți-mi ziua de început și cea de sfârșit.")
+        out.texts.append("Pentru ce date să verific calendarul? Spune-mi ziua de început și cea de sfârșit.")
         return
     end = end or start
     length = (end - start).days + 1
@@ -107,14 +108,14 @@ async def answer_calendar(req: dict[str, Any], lk: dict[str, Any], out: Answer) 
     asked = results["call_cal_requested"]
     if not asked.get("ok"):
         out.texts.append(
-            f"Nu am putut verifica calendarul acum ({asked.get('error')}). Încercați din nou puțin mai târziu."
+            f"Nu am putut verifica calendarul acum ({asked.get('error')}). Încearcă din nou puțin mai târziu."
         )
         return
     period = f"{_d(start)} – {_d(end)}"
     busy_days = asked.get("busy_days") or []
     if not busy_days:
         out.texts.append(
-            f"Sunteți liber în perioada {period}: calendarul nu are niciun eveniment programat în aceste zile. "
+            f"Ești liber în perioada {period}: calendarul nu are niciun eveniment programat în aceste zile. "
             "Nu am modificat nimic în calendar."
         )
         return
@@ -122,7 +123,7 @@ async def answer_calendar(req: dict[str, Any], lk: dict[str, Any], out: Answer) 
     if len(busy_days) > 6:
         lines.append(f"- … și încă {len(busy_days) - 6} zile ocupate")
     text = (
-        f"Nu sunteți liber în perioada {period}: sunteți ocupat în {len(busy_days)} din cele {length} zile, "
+        f"Nu ești liber în perioada {period}: ești ocupat în {len(busy_days)} din cele {length} zile, "
         "conform evenimentelor programate în calendar:\n" + "\n".join(lines)
     )
     nxt = results["call_cal_after"]
@@ -152,7 +153,7 @@ def packing_advice(days: list[dict[str, Any]]) -> str:
     else:
         clothes = "haine lejere și de vară, plus protecție solară"
     extra = "; și o umbrelă sau o geacă impermeabilă, pentru zilele cu ploaie" if rainy else ""
-    return f"Ce să puneți în bagaj, după această prognoză: {clothes}{extra}."
+    return f"Ce să pui în bagaj, după această prognoză: {clothes}{extra}."
 
 
 async def answer_weather(req: dict[str, Any], lk: dict[str, Any], out: Answer) -> None:
@@ -161,7 +162,7 @@ async def answer_weather(req: dict[str, Any], lk: dict[str, Any], out: Answer) -
     if not cities or not start:
         out.incomplete = True
         need = [w for w, ok in (("orașul", cities), ("datele", start)) if not ok]
-        out.texts.append(f"Pentru prognoza meteo am nevoie de {' și '.join(need)}. Mi le puteți spune?")
+        out.texts.append(f"Pentru prognoza meteo am nevoie de {' și '.join(need)}. Mi le poți spune?")
         return
     city = cities[0]
     end = end or start + timedelta(days=6)
@@ -188,7 +189,7 @@ async def answer_weather(req: dict[str, Any], lk: dict[str, Any], out: Answer) -
     name = loc["city_name"] or city
     if not res.get("ok"):
         out.texts.append(
-            f"Serviciul meteo nu a răspuns acum ({res.get('error')}); nu vă pot da prognoza pentru {name}."
+            f"Serviciul meteo nu a răspuns acum ({res.get('error')}); nu îți pot da prognoza pentru {name}."
         )
         return
     days = [d for d in res.get("days") or [] if start <= date.fromisoformat(d["date"]) <= end]
@@ -227,7 +228,14 @@ async def answer_prices(req: dict[str, Any], lk: dict[str, Any], out: Answer) ->
         need.append("data întoarcerii (pentru nopțile de cazare)")
     if need:
         out.incomplete = True
-        out.texts.append(f"Ca să caut prețurile am nevoie de: {', '.join(need)}. Mi le puteți spune?")
+        out.texts.append(f"Ca să caut prețurile am nevoie de: {', '.join(need)}. Mi le poți spune?")
+        return
+    if len(cities) > MAX_LOOKUP_CITIES:
+        # Each city costs several searches: a long list would blow the latency limit and the API quota.
+        out.texts.append(
+            f"Pot compara cel mult {MAX_LOOKUP_CITIES} orașe odată (ai cerut {len(cities)}). "
+            "Spune-mi care te interesează cel mai mult și le compar cu prețuri reale."
+        )
         return
     adults, children = travellers(req)
     party = (f"{adults} adulți" if adults > 1 else "1 adult") + (f" și {children} copii" if children else "")
@@ -240,7 +248,7 @@ async def answer_prices(req: dict[str, Any], lk: dict[str, Any], out: Answer) ->
     origin = _first_match(res.get("call_origin")) if "flights" in items else None
     if "flights" in items and not origin:
         out.texts.append(
-            f"Nu am găsit orașul de plecare „{origin_name}” în sistemul de zboruri. Îmi puteți da alt oraș sau codul "
+            f"Nu am găsit orașul de plecare „{origin_name}” în sistemul de zboruri. Îmi poți da alt oraș sau codul "
             "IATA al aeroportului?"
         )
         return
@@ -252,9 +260,9 @@ async def answer_prices(req: dict[str, Any], lk: dict[str, Any], out: Answer) ->
         else:
             out.texts.append(
                 f"Nu am găsit „{c}” în sistemul de zboruri și cazare: căutarea locației nu a întors niciun rezultat, "
-                f"deci nu am zboruri sau prețuri pentru {c} și nu vă pot da un preț fără să-l inventez. "
+                f"deci nu am zboruri sau prețuri pentru {c} și nu îți pot da un preț fără să-l inventez. "
                 "Pot căuta în schimb pentru un oraș mare din apropiere sau pentru alt aeroport (de exemplu capitala "
-                "țării) — spuneți-mi pe care îl preferați."
+                "țării) — spune-mi pe care îl preferi."
             )
     if not found:
         return
@@ -381,7 +389,7 @@ async def answer_prices(req: dict[str, Any], lk: dict[str, Any], out: Answer) ->
             line = f"Total cu cele mai ieftine opțiuni: {P.money(t['total'], cur)} ({what})."
             if t.get("budget") is not None:
                 line += (
-                    f" Din bugetul de {P.money(t['budget'], cur)} vă rămân {P.money(t['remaining'], cur)}."
+                    f" Din bugetul de {P.money(t['budget'], cur)} îți rămân {P.money(t['remaining'], cur)}."
                     if t.get("within_budget")
                     else f" Depășește bugetul de {P.money(t['budget'], cur)} cu {P.money(-t['remaining'], cur)}."
                 )
@@ -401,7 +409,7 @@ async def answer_prices(req: dict[str, Any], lk: dict[str, Any], out: Answer) ->
     if "hotels" in items:
         notes.append("La hoteluri, totalul acoperă toate nopțile și camerele necesare.")
     if not req.get("adults"):
-        notes.append("Nu ați precizat numărul de călători, așa că am căutat pentru 1 adult.")
+        notes.append("Nu ai precizat numărul de călători, așa că am căutat pentru 1 adult.")
     notes.append("Nu efectuez rezervări sau plăți.")
     out.texts.append(" ".join(notes))
 
