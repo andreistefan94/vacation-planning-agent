@@ -118,7 +118,7 @@ def create_app(service: ChatService | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         # uvicorn only configures its own loggers; show the app's INFO logs (RAG index, corpus refresh) too.
         logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s - %(message)s")
-        for noisy in ("httpx", "chromadb", "sentence_transformers", "google_genai"):
+        for noisy in ("httpx", "chromadb", "google_genai"):
             logging.getLogger(noisy).setLevel(logging.WARNING)
         if service is not None:
             app.state.service = service

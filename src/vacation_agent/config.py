@@ -100,12 +100,22 @@ class Settings(BaseSettings):
     )
     wikimedia_contact: str = ""  # email or URL sent in the User-Agent when downloading the corpus
     corpus_refresh_days: float = 120.0  # background refresh of the guides (~4 months); 0 disables it
-    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # local, runs on CPU
+    # Gemini embedding model (same GOOGLE_API_KEY as the LLM). No model runs in the server's memory: a local
+    # model plus torch took ~750 MiB and pushed the 1 GiB live instances over their limit.
+    embedding_model: str = "gemini-embedding-001"
+    embedding_dimensions: int = 768  # reduced output size; part of the collection name
+    embedding_attempts: int = 3  # attempts per embedding request (429 / 5xx / network errors)
     rag_collection: str = "wikivoyage"
-    rag_top_k: int = 6  # RAG_MAX_DISTANCE drops the noise, so 6 keeps useful runners-up (Heathrow Express)
-    # Cosine distance above which a passage is dropped. Re-check it with `pdm run calibrate-rag` after changing
-    # the corpus or EMBEDDING_MODEL.
-    rag_max_distance: float = 0.45
+    # Committed snapshot of the index (vectors included), loaded at image build without any API call: the
+    # deploy platform gives the API key to the running container only.
+    rag_snapshot_dir: Path = Path("rag_index")
+    rag_top_k: int = 6  # the distance filters drop the noise, so 6 keeps useful runners-up (Heathrow Express)
+    # Cosine distance above which the best passage means "the guides do not answer this". Re-check it with
+    # `pdm run calibrate-rag` after changing the corpus or EMBEDDING_MODEL. Gemini (768): the official questions'
+    # best passages are at 0.27-0.32, the out-of-corpus ones (cancellation, insurance) from 0.336.
+    rag_max_distance: float = 0.33
+    # Runners-up within this distance of the best passage are kept with it (see retriever.relevant_hits).
+    rag_runner_up_margin: float = 0.04
 
     # Domain defaults
     default_currency: str = "EUR"
@@ -132,9 +142,13 @@ class Settings(BaseSettings):
 
     @property
     def collection_name(self) -> str:
-        """One collection per embedding model: vectors from different models are not comparable."""
+        """One collection per embedding model and size: vectors from different models are not comparable."""
         slug = re.sub(r"[^a-zA-Z0-9]+", "-", self.embedding_model.split("/")[-1]).strip("-").lower()
-        return f"{self.rag_collection}-{slug}"[:500]
+        return f"{self.rag_collection}-{slug}-{self.embedding_dimensions}"[:500]
+
+    @property
+    def rag_snapshot_file(self) -> Path:
+        return self.rag_snapshot_dir / f"{self.collection_name}.json.gz"
 
 
 @lru_cache

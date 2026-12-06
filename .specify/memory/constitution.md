@@ -1,4 +1,20 @@
 <!--
+Sync Impact Report (2.0.0, 2026-12-06)
+- Version change: 1.0.1 → 2.0.0 (MAJOR: a MUST rule is redefined in a backward-incompatible way)
+- Modified sections:
+  - Language, Content & Observability Standards: "Embeddings MUST be computed locally
+    (sentence-transformers); no external embedding API" → embeddings come from the Gemini embedding
+    API; the corpus is embedded once and shipped as the committed snapshot `rag_index/`; no
+    embedding model runs in the server process.
+  - VII. Offline, Deterministic Tests: clarified that embeddings are injected or faked in tests
+    (no test calls the embedding API).
+- Rationale: the local model with torch used ~750 MiB; the 1 GiB live instances were OOM-killed
+  (judge baseline job f27365c4f347: 3 of 5 scenarios failed the critical `http_ok` check). Idle RSS
+  fell from ~830 MiB to ~180 MiB.
+- Added sections: none. Removed sections: none.
+- Templates requiring updates: none (plan/spec/tasks templates read the constitution at runtime)
+- Follow-up TODOs: none
+
 Sync Impact Report (1.0.1, 2026-12-05)
 - Version change: 1.0.0 → 1.0.1 (PATCH: wording only)
 - Principles IV and V: "specialist" references replaced by the single search loop (graph/search.py);
@@ -100,6 +116,7 @@ Rationale: the course evaluation runs against these contracts.
 
 - The test suite MUST run fully offline: `FakeLLM` for the model, respx `MockTravelApi` for HTTP,
   and injected store/vectorstore (`set_llm`, `set_client`, `set_store`, `set_vectorstore`).
+  Embeddings MUST be injected or faked; no test may call the embedding API.
 - Tracing MUST be off in tests.
 - Every new behaviour covered by a principle above MUST have a test.
 
@@ -113,7 +130,13 @@ Rationale: tests must be fast, free and reproducible without API keys.
 - RAG answers MUST cite their source as "Wikivoyage – City, section (CC BY-SA): url", using the
   revision permalink. Cities outside the 10-city corpus MUST be reported as such, not answered from
   general knowledge as if cited.
-- Embeddings MUST be computed locally (sentence-transformers); no external embedding API.
+- RAG embeddings MUST come from the Gemini embedding API (`gemini-embedding-001`, the same
+  `GOOGLE_API_KEY` as the LLM). No embedding model MAY run in the server process: the live
+  instances have 1 GiB of memory, and a local model with torch took ~750 MiB of it.
+- The corpus MUST be embedded once by `pdm run ingest` and shipped as the committed snapshot
+  `rag_index/`, which the image build loads with no API call. At runtime only the user's query is
+  embedded. A snapshot that does not match the guide revisions in `resources/corpus` MUST be
+  refused.
 - Observability is LangSmith only; no custom trajectory log.
 - Secrets live only in `.env` and MUST NOT be committed.
 
@@ -132,4 +155,4 @@ Rationale: tests must be fast, free and reproducible without API keys.
   versioned semantically: MAJOR for removed or redefined principles, MINOR for added or expanded
   ones, PATCH for clarifications.
 
-**Version**: 1.0.1 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-05
+**Version**: 2.0.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-12-06
