@@ -1,6 +1,8 @@
+import asyncio
 import json
 
 import httpx
+import pytest
 import respx
 
 from vacation_agent.config import get_settings
@@ -15,6 +17,29 @@ def test_permalink_points_to_the_indexed_revision():
         == "https://en.wikivoyage.org/w/index.php?title=New_York_City&oldid=42"
     )
     assert permalink("https://en.wikivoyage.org/wiki/Rome", 0) == "https://en.wikivoyage.org/wiki/Rome"
+
+
+async def test_seeded_state_means_no_refresh_at_startup(tmp_path, monkeypatch):
+    """The image seeds the refresh state at build: a fresh container must not re-index the guides."""
+    monkeypatch.setattr(get_settings(), "wikimedia_contact", "https://example.org/project")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    write_guide(corpus / "rome.json", guide_document("Rome", WIKIVOYAGE_URLS["Rome"], "Text.", "Rome", 77))
+    state = refresh.seed_state(corpus)
+    assert state["status"] == "ok" and state["revisions"] == {"Rome": 77}
+    assert json.loads(refresh.state_path().read_text(encoding="utf-8"))["seeded"] is True
+
+    calls, delays = [], []
+    monkeypatch.setattr(refresh, "refresh_corpus", lambda *a, **k: calls.append(1))
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(refresh.asyncio, "sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await refresh.refresh_loop()
+    assert calls == [] and delays[0] > 100 * 86400  # next refresh ~120 days after the build
 
 
 def _info_response(revisions: dict[str, int]) -> dict:

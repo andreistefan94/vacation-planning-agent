@@ -106,6 +106,13 @@ nodes. The module docstring contains the flow diagram.
 ### Memory and RAG
 - **Short-term memory:** the checkpointed `TripState` (`graph/state.py`).
 - **Long-term memory:** `memory/store.py` (SQLite: preferences per user_id, conversation index).
+- **Shared state for live:** the Devmind platform runs the image as several instances with no scaling setting,
+  so local SQLite splits conversations between them. When `DATABASE_URL` is set (Neon Postgres, runtime env
+  only), `memory/checkpointer.open_checkpointer` uses `AsyncPostgresSaver` on a checked pool and `get_store()`
+  returns `memory/pg_store.PostgresMemoryStore` (same interface). Without it, SQLite in `DATA_DIR`. A set but
+  unreachable database stops startup (`DatabaseUnavailable`, URL never logged); never fall back to SQLite.
+  Postgres tests in `tests/test_storage.py` run only with `TEST_DATABASE_URL` (local `postgres:16` container).
+  On Windows psycopg async needs a `SelectorEventLoop` (the tests set it; the image runs on Linux).
 - **RAG:** `rag/ingest.py` splits on section headings, then by size, with `city/section/source_url/license`
   metadata. Embeddings come from `rag/embeddings.py`: local sentence-transformers
   `paraphrase-multilingual-MiniLM-L12-v2` by default, on CPU torch from the pytorch-cpu PDM source, so
@@ -119,7 +126,8 @@ The corpus updates itself:
 - Each run makes one revision check for all 10 pages, then re-downloads and re-indexes only the changed
   cities.
 - Chunk ids are `city|rev<id>|n`. New chunks are added before the stale ones are deleted.
-- State is kept in `DATA_DIR/corpus_refresh.json` and exposed in `GET /health`.
+- State is kept in `DATA_DIR/corpus_refresh.json` and exposed in `GET /health`. The image seeds it at build
+  (`refresh --seed`), so a fresh container never re-indexes at startup; live uses `CORPUS_REFRESH_DAYS=0`.
 - Citations use the revision permalink (`...index.php?title=X&oldid=<revision_id>`).
 
 ### Tracing (LangSmith)

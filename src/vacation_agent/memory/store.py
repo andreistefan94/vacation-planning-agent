@@ -1,4 +1,4 @@
-"""Long-term memory (preferences per user) and the conversation index, in SQLite.
+"""Long-term memory (preferences per user) and the conversation index, in SQLite (or Postgres, see pg_store).
 
 Short-term memory (the state of the current planning) lives in the LangGraph checkpointer and is
 keyed by conversation_id; this store is keyed by user_id and survives across conversations.
@@ -10,8 +10,12 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from vacation_agent.config import get_settings
+
+if TYPE_CHECKING:
+    from vacation_agent.memory.pg_store import PostgresMemoryStore
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS preferences (
@@ -33,7 +37,7 @@ CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, last_message_
 """
 
 
-def _now() -> str:
+def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
@@ -69,7 +73,7 @@ class MemoryStore:
                 )
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO preferences(user_id, text, category, created_at) VALUES (?,?,?,?)",
-                (user_id, text, category, _now()),
+                (user_id, text, category, now_iso()),
             )
             self._conn.commit()
             return cur.rowcount > 0
@@ -88,7 +92,7 @@ class MemoryStore:
 
     # ---------------- conversation index
     def touch_conversation(self, conversation_id: str, user_id: str, first_message: str) -> None:
-        now = _now()
+        now = now_iso()
         with self._lock:
             self._conn.execute(
                 """INSERT INTO conversations(conversation_id, user_id, started_at, last_message_at, preview)
@@ -115,16 +119,26 @@ class MemoryStore:
         return [dict(r) for r in rows]
 
 
-_store: MemoryStore | None = None
+_store: MemoryStore | PostgresMemoryStore | None = None
+_store_lock = threading.Lock()
 
 
-def get_store() -> MemoryStore:
+def get_store() -> MemoryStore | PostgresMemoryStore:
+    """SQLite in DATA_DIR by default; Postgres when DATABASE_URL is set (shared by all live instances)."""
     global _store
     if _store is None:
-        _store = MemoryStore(get_settings().memory_db)
+        with _store_lock:
+            if _store is None:
+                settings = get_settings()
+                if settings.database_url:
+                    from vacation_agent.memory.pg_store import PostgresMemoryStore
+
+                    _store = PostgresMemoryStore(settings.database_url, max_size=settings.pg_pool_max)
+                else:
+                    _store = MemoryStore(settings.memory_db)
     return _store
 
 
-def set_store(store: MemoryStore | None) -> None:
+def set_store(store: MemoryStore | PostgresMemoryStore | None) -> None:
     global _store
     _store = store

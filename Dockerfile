@@ -14,7 +14,9 @@ ENV DATA_DIR=/app/data CORPUS_DIR=/app/resources/corpus UI_DIR=/app/resources/ui
 
 # Bake the embedding model and the RAG index into the image (local embeddings: no API key needed).
 COPY resources ./resources
-RUN python -m vacation_agent.rag.ingest --corpus "$CORPUS_DIR"
+RUN python -m vacation_agent.rag.ingest --corpus "$CORPUS_DIR" \
+ && python -m vacation_agent.rag.refresh --seed
+# Shared state for several instances: set DATABASE_URL (Postgres) at runtime, never here.
 
 COPY docker-entrypoint.sh ./
 RUN chmod +x docker-entrypoint.sh

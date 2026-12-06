@@ -53,6 +53,14 @@ def index_size() -> int:
         return 0
 
 
+def warm_up_embeddings() -> None:
+    """Run one embedding at startup, so the first guide question of a fresh instance does not pay for it."""
+    try:
+        get_vectorstore().embeddings.embed_query("warm up")
+    except Exception:  # noqa: BLE001 - warm-up is best effort
+        log.warning("Embedding warm-up failed", exc_info=True)
+
+
 class GuideSearchInput(BaseModel):
     query: str = Field(description="What to look up, in English (e.g. 'getting from the airport to the centre').")
     city: str | None = Field(
