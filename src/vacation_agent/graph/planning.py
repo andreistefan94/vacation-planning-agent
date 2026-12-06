@@ -210,6 +210,7 @@ Use ONLY the facts below. Strict rules:
   Do not mention places that are not in the excerpts unless they are generic (e.g. "a walk in the centre").
 - Do NOT mention any price, cost, total, or budget. Do NOT claim anything was booked or purchased.
 - No title, no introduction, no closing question: just the days.
+- In Romanian address the reader informally, with "tu", never "dumneavoastră".
 
 Facts:
 {facts}

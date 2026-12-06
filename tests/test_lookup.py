@@ -85,7 +85,7 @@ async def test_free_calendar_reported_as_free(api, fake_llm, travel_api):
         )
     }
     r = await chat(api, "Sunt liber în calendar între 20 și 22 decembrie?")
-    assert "Sunteți liber" in r["reply"] and travel_api.inserted == []
+    assert "Ești liber" in r["reply"] and travel_api.inserted == []
 
 
 async def test_round_trip_flights_and_hotels_with_prices_and_budget(api, fake_llm):
@@ -109,7 +109,7 @@ async def test_round_trip_flights_and_hotels_with_prices_and_budget(api, fake_ll
     assert "Zbor dus KIV→ROM" in reply and "Zbor întors ROM→KIV" in reply
     # cheapest legs 240 + 240 (120/person x 2), cheapest hotel 50/night x 5 nights x 1 room = 250
     assert "Total cu cele mai ieftine opțiuni: 730.00 EUR" in reply
-    assert "vă rămân 470.00 EUR" in reply
+    assert "îți rămân 470.00 EUR" in reply
     msgs = await history(api, r["conversation_id"])
     names = tool_names(msgs)
     assert names.count("search_flights") == 2 and "get_hotel_offers" in names and "calculate_budget" in names
@@ -189,5 +189,5 @@ async def test_plan_without_budget_goes_straight_to_variants(api, fake_llm):
     }
     r = await chat(api, "Planifică-mi Roma 18-22 decembrie, un adult, din Chișinău.")
     assert r["status"] == "awaiting_approval"  # variants offered, no question about the budget
-    assert r["pending_approval"]["question"] == "Care variantă vă convine?"
-    assert "Nu ați indicat un buget" in r["reply"] and "Total estimat" in r["reply"]
+    assert r["pending_approval"]["question"] == "Care variantă îți convine?"
+    assert "Nu ai indicat un buget" in r["reply"] and "Total estimat" in r["reply"]
