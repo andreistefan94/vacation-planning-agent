@@ -68,7 +68,8 @@ class Settings(BaseSettings):
     # "mock" (evaluation) or "real" (Open-Meteo for weather; other tools stay mock)
     tools_backend: str = "mock"
 
-    # Calendar used for checking availability / inserting the trip
+    # Shared, read-only work calendar. Availability = this calendar + the user's own calendar
+    # (/calendars/{user_id}); trips are written only to the user's own calendar.
     calendar_id: str = "primary"
 
     # Persistence

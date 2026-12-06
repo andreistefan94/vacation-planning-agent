@@ -12,6 +12,7 @@ import math
 import unicodedata
 from datetime import date, datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from langchain_core.tools import StructuredTool
@@ -318,15 +319,23 @@ def _event_day_span(event: dict[str, Any]) -> tuple[date, date] | None:
         return None
 
 
-async def check_calendar_availability(start_date: date, end_date: date) -> dict[str, Any]:
-    """Return the user's busy days between start_date and end_date (inclusive)."""
-    settings = get_settings()
+def _user_calendar_path(user_id: str) -> str:
+    """The caller's own calendar: the only one the assistant writes to (course convention)."""
+    return f"/calendar/v3/calendars/{quote(user_id, safe='')}/events"
+
+
+async def check_calendar_availability(user_id: str, start_date: date, end_date: date) -> dict[str, Any]:
+    """Return the user's busy days between start_date and end_date (inclusive): the shared work calendar
+    plus the user's own calendar, read in parallel."""
+    paths = [f"/calendar/v3/calendars/{get_settings().calendar_id}/events"]
+    if user_id and user_id != get_settings().calendar_id:
+        paths.append(_user_calendar_path(user_id))
     try:
-        data = await get_client().request("GET", f"/calendar/v3/calendars/{settings.calendar_id}/events", auth=True)
+        pages = await asyncio.gather(*(get_client().request("GET", p, auth=True) for p in paths))
     except ToolError as exc:
         return _err(exc)
     busy: dict[str, str] = {}
-    for ev in data.get("items", []):
+    for ev in (item for page in pages for item in page.get("items", [])):
         span = _event_day_span(ev)
         if not span:
             continue
@@ -343,9 +352,10 @@ async def check_calendar_availability(start_date: date, end_date: date) -> dict[
     }
 
 
-async def add_calendar_event(summary: str, start_date: date, end_date: date, description: str = "") -> dict[str, Any]:
-    """Insert the trip into the user's calendar. EXTERNAL ACTION: only call after explicit user approval."""
-    settings = get_settings()
+async def add_calendar_event(
+    user_id: str, summary: str, start_date: date, end_date: date, description: str = ""
+) -> dict[str, Any]:
+    """Insert the trip into the user's own calendar. EXTERNAL ACTION: only call after explicit user approval."""
     body = {
         "summary": summary,
         "description": description,
@@ -353,9 +363,7 @@ async def add_calendar_event(summary: str, start_date: date, end_date: date, des
         "end": {"date": str(end_date + timedelta(days=1))},  # Google all-day end is exclusive
     }
     try:
-        data = await get_client().request(
-            "POST", f"/calendar/v3/calendars/{settings.calendar_id}/events", auth=True, json=body
-        )
+        data = await get_client().request("POST", _user_calendar_path(user_id), auth=True, json=body)
         return {"ok": True, "event_id": data.get("id"), "status": data.get("status"), "link": data.get("htmlLink")}
     except ToolError as exc:
         return _err(exc)

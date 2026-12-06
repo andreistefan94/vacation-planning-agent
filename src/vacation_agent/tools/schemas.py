@@ -46,11 +46,13 @@ class WeatherInput(BaseModel):
 
 
 class CalendarCheckInput(BaseModel):
+    user_id: str = Field(description="The caller's user id: their own calendar is read with the work calendar.")
     start_date: date
     end_date: date
 
 
 class CalendarEventInput(BaseModel):
+    user_id: str = Field(description="The caller's user id: the event is written to their own calendar only.")
     summary: str
     start_date: date
     end_date: date = Field(description="Last day of the trip (inclusive).")

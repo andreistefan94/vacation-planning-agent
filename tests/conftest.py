@@ -157,8 +157,10 @@ class MockTravelApi:
         self.router = router
         self.flight_price = (150.0, 120.0)
         self.flight_stops = 0
-        self.calendar_events: list[dict] = []
+        self.calendar_events: list[dict] = []  # the shared work calendar ("primary")
+        self.user_calendars: dict[str, list[dict]] = {}  # each user's own calendar, by calendar id
         self.inserted: list[dict] = []
+        self.inserted_into: list[str] = []  # calendar id of each insert
         self.fail_flights_times = 0
         self.no_hotels = False
 
@@ -173,9 +175,7 @@ class MockTravelApi:
         r.get(f"{BASE}/shopping/hotel-offers").mock(side_effect=self._offers)
         r.get(f"{BASE}/v1/forecast").mock(side_effect=self._forecast)
         r.post(f"{BASE}/shopping/flight-offers").mock(side_effect=self._flights_post)
-        r.get(url__regex=rf"{BASE}/calendar/v3/calendars/.+/events").mock(
-            side_effect=lambda request: httpx.Response(200, json={"items": self.calendar_events})
-        )
+        r.get(url__regex=rf"{BASE}/calendar/v3/calendars/.+/events").mock(side_effect=self._events)
         r.post(url__regex=rf"{BASE}/calendar/v3/calendars/.+/events").mock(side_effect=self._insert)
         r.route(host="mock-fallback.test").mock(return_value=httpx.Response(503))
         return self
@@ -251,11 +251,25 @@ class MockTravelApi:
             },
         )
 
+    @staticmethod
+    def _calendar_id(request) -> str:
+        from urllib.parse import unquote
+
+        return unquote(request.url.raw_path.decode().split("/calendars/")[1].split("/")[0])
+
+    def _events(self, request):
+        cid = self._calendar_id(request)
+        items = self.calendar_events if cid == "primary" else self.user_calendars.get(cid, [])
+        return httpx.Response(200, json={"items": items})
+
     def _insert(self, request):
         import json
 
         body = json.loads(request.content)
+        cid = self._calendar_id(request)
         self.inserted.append(body)
+        self.inserted_into.append(cid)
+        self.user_calendars.setdefault(cid, []).append(body)
         return httpx.Response(
             200, json={"id": f"ev{len(self.inserted)}", "status": "confirmed", "htmlLink": "x", **body}
         )
