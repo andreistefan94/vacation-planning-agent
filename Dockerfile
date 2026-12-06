@@ -11,6 +11,9 @@ COPY src ./src
 RUN pdm install --prod --frozen-lockfile --no-editable
 
 ENV DATA_DIR=/app/data CORPUS_DIR=/app/resources/corpus UI_DIR=/app/resources/ui PATH="/app/.venv/bin:$PATH"
+# Live instances have 1 GiB: cap glibc malloc arenas (one per thread by default) and the tokenizer/torch thread
+# pools, which otherwise push the process over the limit on the first requests.
+ENV MALLOC_ARENA_MAX=2 TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=2
 
 # Bake the embedding model and the RAG index into the image (local embeddings: no API key needed).
 COPY resources ./resources
