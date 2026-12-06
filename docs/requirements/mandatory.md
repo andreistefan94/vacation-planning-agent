@@ -98,7 +98,7 @@ flights/hotels → honest escalation; itinerary with invented info → rejected 
     multi_city_comparison, budget_calculation
   - memory: confirm_before_saving, one_off_not_persisted, cross_session_recall, forget_on_request,
     short_term_slot_update, preference_conflict
-  - rag: neighbourhoods (Barcelona), airport_transfer (Tokyo), entry_requirements (Cairo),
+  - rag: neighbourhoods (Barcelona), airport_transfer (London, Heathrow), entry_requirements (Cairo),
     out_of_corpus, static_plus_dynamic, metadata_filter (Bangkok)
   - hitl: variant_choice, budget_overrun, clarification_is_not_hitl, external_action_approved,
     external_action_rejected, no_false_booking_claim

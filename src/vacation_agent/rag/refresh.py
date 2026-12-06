@@ -1,7 +1,7 @@
 """Periodic corpus refresh: keep the Wikivoyage guides (and the RAG index) up to date automatically.
 
 Every ``CORPUS_REFRESH_DAYS`` the API server:
-1. asks Wikivoyage, in ONE request, for the latest revision id of the 10 guide pages;
+1. asks Wikivoyage, in ONE request, for the latest revision id of every guide page in the corpus;
 2. downloads only the guides whose revision differs from the local ``<city>.json``;
 3. re-indexes only those cities (new chunks are added before the old ones are removed).
 
@@ -23,8 +23,9 @@ from typing import Any
 import httpx
 
 from vacation_agent.config import get_settings
-from vacation_agent.rag.fetch import API_URL, fetch_page, file_stem, guide_document, page_title, user_agent
-from vacation_agent.rag.ingest import WIKIVOYAGE_URLS, build_index
+from vacation_agent.rag.catalog import Guide, corpus_catalog
+from vacation_agent.rag.fetch import API_URL, fetch_page, guide_document, page_title, user_agent
+from vacation_agent.rag.ingest import build_index
 
 log = logging.getLogger(__name__)
 
@@ -46,9 +47,16 @@ def save_state(state: dict[str, Any]) -> None:
     state_path().write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def latest_revisions(client: httpx.Client) -> dict[str, int]:
+def online_guides(corpus: Path) -> dict[str, Guide]:
+    """The corpus guides that came from a Wikivoyage page (their url), i.e. the ones that can be refreshed."""
+    return {city: g for city, g in corpus_catalog(corpus).items() if "/wiki/" in g.url}
+
+
+def latest_revisions(client: httpx.Client, guides: dict[str, Guide]) -> dict[str, int]:
     """Current revision id of every guide page, in a single API call (follows renames/redirects)."""
-    titles = {city: page_title(url) for city, url in WIKIVOYAGE_URLS.items()}
+    titles = {city: page_title(g.url) for city, g in guides.items()}
+    if not titles:
+        return {}
     response = client.get(
         API_URL,
         params={
@@ -71,12 +79,11 @@ def latest_revisions(client: httpx.Client) -> dict[str, int]:
     return {city: by_title[mapping[t]] for city, t in titles.items() if by_title.get(mapping[t])}
 
 
-def local_revisions(corpus: Path) -> dict[str, int]:
+def local_revisions(guides: dict[str, Guide]) -> dict[str, int]:
     revisions: dict[str, int] = {}
-    for city in WIKIVOYAGE_URLS:
-        path = corpus / f"{file_stem(city)}.json"
+    for city, guide in guides.items():
         try:
-            revisions[city] = int(json.loads(path.read_text(encoding="utf-8")).get("revision_id") or 0)
+            revisions[city] = int(json.loads(guide.path.read_text(encoding="utf-8")).get("revision_id") or 0)
         except (FileNotFoundError, json.JSONDecodeError, ValueError):
             continue
     return revisions
@@ -93,14 +100,15 @@ def refresh_corpus(corpus: Path | None = None, force: bool = False) -> dict[str,
     corpus = corpus or get_settings().corpus_dir
     corpus.mkdir(parents=True, exist_ok=True)
     with httpx.Client(timeout=30, headers={"User-Agent": user_agent()}) as client:
-        remote = latest_revisions(client)
-        local = local_revisions(corpus)
+        guides = online_guides(corpus)
+        remote = latest_revisions(client, guides)
+        local = local_revisions(guides)
         changed = [c for c, rev in remote.items() if force or local.get(c) != rev]
         for city in changed:
-            url = WIKIVOYAGE_URLS[city]
+            url = guides[city].url
             page = fetch_page(client, page_title(url))
             doc = guide_document(city, url, page["extract"], page["title"], page.get("lastrevid"))
-            _write_atomic(corpus / f"{file_stem(city)}.json", doc)
+            _write_atomic(guides[city].path, doc)
             log.info("Corpus refresh: %s updated (revision %s -> %s)", city, local.get(city), page.get("lastrevid"))
     if changed:
         build_index(corpus, cities=set(changed))
@@ -123,7 +131,7 @@ def seed_state(corpus: Path | None = None) -> dict[str, Any]:
         "last_run": datetime.now(UTC).isoformat(timespec="seconds"),
         "status": "ok",
         "changed": [],
-        "revisions": local_revisions(corpus),
+        "revisions": local_revisions(online_guides(corpus)),
         "seeded": True,
     }
     save_state(state)

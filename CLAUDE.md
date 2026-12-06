@@ -46,10 +46,11 @@ pdm run serve                    # uvicorn with reload on :8000
 pdm run test                     # pytest (all tests are offline: fake LLM + respx-mocked HTTP)
 pdm run pytest tests/test_api_flows.py::test_full_trip_with_hitl_choices_and_calendar   # single test
 pdm run lint / pdm run fmt       # ruff check / ruff format
-pdm run fetch-corpus [--force]   # download the 10 Wikivoyage guides as resources/corpus/<city>.json
+pdm run fetch-corpus [--force]   # download the CORPUS_PAGES guides (default: the 10 course cities) as resources/corpus/<city>.json
                                  # (needs WIKIMEDIA_CONTACT in .env - Wikimedia robot policy)
 pdm run ingest [--reset]         # chunk + embed resources/corpus into Chroma (local model, ~1.5 min on CPU)
 pdm run refresh-corpus [--force] # download + re-index only guides whose Wikivoyage revision changed
+pdm run calibrate-rag            # distances of standard relevant/unrelated probes vs RAG_MAX_DISTANCE
 pdm run graph                    # print the LangGraph as mermaid
 docker build -t vacation-agent . && docker run -p 8000:8000 --env-file .env vacation-agent
 ```
@@ -118,7 +119,18 @@ nodes. The module docstring contains the flow diagram.
   `paraphrase-multilingual-MiniLM-L12-v2` by default, on CPU torch from the pytorch-cpu PDM source, so
   Romanian queries work too. The model is set by `EMBEDDING_MODEL`; each model gets its own Chroma
   collection (`Settings.collection_name`), so changing the model requires `ingest --reset`.
-- `rag/retriever.py` filters by city and applies a distance threshold (0.68, calibrated on the corpus).
+- Every non-empty section becomes a chunk, however short; only a splitter's short tail is appended to the
+  previous piece. Do not merge short sections into neighbours: it dilutes their embedding (measured with
+  `calibrate-rag`: Cairo's visa pointer fell from distance 0.10 to 0.28).
+- The covered cities come from the corpus files (`rag/catalog.py`: `corpus_catalog`, `canonical_city`), never
+  from a list in the code. `CORPUS_PAGES` only says what `fetch-corpus` downloads; `CITY_ALIASES` only adds
+  spellings (Romanian exonyms).
+- `rag/retriever.py` filters by city, takes the `RAG_TOP_K` (6) nearest chunks and drops those farther than
+  `RAG_MAX_DISTANCE` (0.45). The two go together: the threshold removes the noise, so top-k can be wide enough to
+  keep runners-up (Heathrow Express is 5th for the official airport_transfer question). Check both with
+  `pdm run calibrate-rag` after changing the corpus or the embedding model.
+- Custom judge scenario sets (community format) live in `docs/scenario_sets/`; validate them with
+  `POST <judge-v2>/scenario-sets/validate` (dry run, publishes nothing).
 
 The corpus updates itself:
 - The API server starts `rag/refresh.refresh_loop` as a background task. It runs every

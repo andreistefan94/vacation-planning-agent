@@ -57,7 +57,9 @@ class TurnAnalysis(BaseModel):
         None,
         description="If intent guide_question: a short English search query naming the guide topic, in the words "
         "a travel guide uses. Keep the city and every specific place the user names (airport, station, "
-        "landmark); drop filler such as 'first-time tourist' or 'describe briefly'. Examples: 'where to stay "
+        "landmark); drop filler such as 'first-time tourist' or 'describe briefly', and drop the traveller's "
+        "circumstances (time of day, luggage, budget, who they travel with): guides are written by topic, not "
+        "by traveller. Examples: 'where to stay "
         "in Barcelona: districts and neighbourhoods', 'Heathrow airport to central London: transport options', "
         "'Cairo visa and entry requirements'.",
     )
@@ -72,7 +74,7 @@ class TurnAnalysis(BaseModel):
     )
     preference_candidates: list[PreferenceCandidate] = Field(default_factory=list)
     preference_confirmation: Literal["yes", "no", "none"] = Field(
-        "none", description="Answer to a pending 'shall I remember this preference?' question, if any."
+        "none", description="Answer to a pending 'shall I remember these preferences?' question, if any."
     )
     language: Literal["ro", "en", "other"] = "ro"
 
@@ -104,7 +106,8 @@ Rules:
 - preference_candidates: habits or general preferences ("prefer mereu zboruri directe",
   "călătoresc de obicei cu copilul"). A wish limited to this trip ("vreau un hotel ieftin de data asta")
   is NOT permanent (explicitly_permanent=false).
-- preference_confirmation: only if the assistant just asked whether to remember a preference.
+- preference_confirmation: only if the assistant just asked whether to remember one or more preferences.
+  One answer covers all of them ("da", "da, salvează ambele" -> yes).
 - booking_request: the user asks to actually book/buy/reserve/pay.
 - guide_question: a descriptive question about a place (neighbourhoods, where to stay, getting in/around,
   entry rules, safety). Put the city in guide_city_en. It is NOT plan_trip unless the user also asks for a
@@ -121,7 +124,7 @@ Rules:
   booking_request (+ plan_trip if trip details are given), never price_lookup.
 
 Currently known trip details: {known}
-Pending preference question: {pending}
+Pending preference question (preferences awaiting a yes/no): {pending}
 Current workflow stage: {stage}"""
 
 
@@ -155,7 +158,7 @@ async def analyze_turn(
     message: str,
     history: list[BaseMessage],
     known: dict[str, Any],
-    pending_preference: dict[str, Any] | None,
+    pending_preferences: list[dict[str, Any]],
     stage: str,
     today: date,
 ) -> TurnAnalysis:
@@ -163,7 +166,7 @@ async def analyze_turn(
     system = ANALYSIS_PROMPT.format(
         today=today.isoformat(),
         known=json.dumps({k: v for k, v in known.items() if v not in (None, [], "")}, ensure_ascii=False),
-        pending=json.dumps(pending_preference, ensure_ascii=False) if pending_preference else "none",
+        pending=json.dumps(pending_preferences, ensure_ascii=False) if pending_preferences else "none",
         stage=stage,
     )
     prompt = [
@@ -307,6 +310,11 @@ GUIDE_PROMPT = """Answer the traveller's question in {language} using ONLY the n
 - Cite every statement with the excerpt number in square brackets, e.g. [1].
 - If the excerpts do not contain the answer, say clearly that the travel guides available to you do not
   cover this, and do not answer from general knowledge.
+- If an excerpt only points elsewhere (another Wikivoyage article such as the country article, embassies or
+  consulates, a tourist office), say that the guide does not spell the details out and tell the traveller
+  where it says to check, citing that excerpt. For entry or visa rules, add that they change and must be
+  confirmed with official sources. Never supply the rules yourself.
+- Cite only excerpts that support what you say; ignore unrelated ones.
 - Never state prices, availability, opening hours or weather from the excerpts: those are dynamic and
   must be checked with live tools.
 - Keep it under 150 words.
@@ -316,7 +324,7 @@ Excerpts:
 
 
 async def answer_from_guides(question: str, results: list[dict[str, Any]], language: str = "ro") -> str:
-    excerpts = "\n\n".join(f"[{i + 1}] {r['text'][:1200]}" for i, r in enumerate(results))
+    excerpts = "\n\n".join(f"[{i + 1}] {r['text'][:1800]}" for i, r in enumerate(results))
     out = await get_llm().ainvoke(
         [
             SystemMessage(

@@ -101,10 +101,16 @@ All settings are in `.env` (see [.env.example](.env.example)). The main ones:
 `resources/corpus/` holds one JSON file per city: Paris, Rome, Barcelona, London, New York City, Tokyo,
 Bangkok, Dubai, Sydney, Cairo. The guides come from Wikivoyage under CC BY-SA.
 
+The city list is not in the code: the searchable cities are the guide files present in `CORPUS_DIR`
+(`rag/catalog.py`). To add a city, add its Wikivoyage URL to `CORPUS_PAGES`, then run `fetch-corpus` and
+`ingest`. Every non-empty section is indexed, however short (a one-line pointer such as Cairo's "for visa
+requirements, see the Egypt article" is the guide's whole answer).
+
 ```bash
 pdm run fetch-corpus [--force]     # download the guides (needs WIKIMEDIA_CONTACT)
 pdm run ingest [--reset]           # chunk + embed into Chroma (--reset after changing EMBEDDING_MODEL)
 pdm run refresh-corpus [--force]   # re-download + re-index only the guides whose revision changed
+pdm run calibrate-rag              # check RAG_MAX_DISTANCE against the index (after a corpus/model change)
 ```
 
 The API server also runs the refresh in the background every `CORPUS_REFRESH_DAYS`. New chunks are added

@@ -1,4 +1,4 @@
-"""Download the Wikivoyage guides for the corpus cities as structured JSON.
+"""Download the Wikivoyage guides listed in ``CORPUS_PAGES`` as structured JSON.
 
 Usage: ``pdm run fetch-corpus [--out resources/corpus] [--force]``
 
@@ -26,7 +26,8 @@ from typing import Any
 import httpx
 
 from vacation_agent.config import get_settings
-from vacation_agent.rag.ingest import LICENSE, WIKIVOYAGE_URLS, parse_sections
+from vacation_agent.rag.catalog import city_from_url
+from vacation_agent.rag.ingest import LICENSE, parse_sections
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +98,8 @@ def fetch_corpus(out: Path, force: bool = False) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     with httpx.Client(timeout=30, headers={"User-Agent": user_agent()}) as client:
-        for i, (city, url) in enumerate(WIKIVOYAGE_URLS.items()):
+        for i, url in enumerate(get_settings().corpus_page_list):
+            city = city_from_url(url)
             target = out / f"{file_stem(city)}.json"
             if target.exists() and not force:
                 log.info("Skipping %s (already exists; use --force to overwrite)", target.name)
@@ -117,7 +119,8 @@ def convert_txt(out: Path) -> list[Path]:
     meta_path = out / "metadata.json"
     metadata = {m["file"]: m for m in json.loads(meta_path.read_text(encoding="utf-8"))} if meta_path.exists() else {}
     written: list[Path] = []
-    for city, url in WIKIVOYAGE_URLS.items():
+    for url in get_settings().corpus_page_list:
+        city = city_from_url(url)
         txt = out / f"{file_stem(city)}.txt"
         if not txt.exists():
             continue

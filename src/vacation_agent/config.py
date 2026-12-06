@@ -15,9 +15,9 @@ class Settings(BaseSettings):
 
     # LLM
     google_api_key: str = ""
-    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_fallback_models: str = (
-        "gemini-3.5-flash-lite,gemini-2.5-flash,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-4-hydrogen"
+        "gemini-3.1-flash-lite,gemini-2.5-flash,gemini-3.5-flash,gemini-3.6-flash,gemini-3.8-flash,gemini-4-hydrogen"
     )
     llm_temperature: float = 0.7
     # Latency bounds. Gemini occasionally takes 10-50 s for a single call, and the judge's runner gives
@@ -51,15 +51,38 @@ class Settings(BaseSettings):
     pg_pool_max: int = 10  # max connections per pool and instance (checkpointer and store each have one)
 
     # RAG
+    # Wikivoyage pages that `fetch-corpus` downloads (comma-separated URLs). Only used when downloading: the
+    # searchable cities are the guide files actually present in CORPUS_DIR (rag/catalog.py).
+    corpus_pages: str = ",".join(
+        f"https://en.wikivoyage.org/wiki/{t}"
+        for t in (
+            "Paris",
+            "Rome",
+            "Barcelona",
+            "London",
+            "New_York_City",
+            "Tokyo",
+            "Bangkok",
+            "Dubai",
+            "Sydney",
+            "Cairo",
+        )
+    )
     wikimedia_contact: str = ""  # email or URL sent in the User-Agent when downloading the corpus
     corpus_refresh_days: float = 120.0  # background refresh of the guides (~4 months); 0 disables it
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # local, runs on CPU
     rag_collection: str = "wikivoyage"
-    rag_top_k: int = 4
-    rag_max_distance: float = 0.68  # cosine distance; calibrated on the corpus (relevant <= 0.67, unrelated >= 0.70)
+    rag_top_k: int = 6  # RAG_MAX_DISTANCE drops the noise, so 6 keeps useful runners-up (Heathrow Express)
+    # Cosine distance above which a passage is dropped. Re-check it with `pdm run calibrate-rag` after changing
+    # the corpus or EMBEDDING_MODEL.
+    rag_max_distance: float = 0.45
 
     # Domain defaults
     default_currency: str = "EUR"
+
+    @property
+    def corpus_page_list(self) -> list[str]:
+        return [u.strip() for u in self.corpus_pages.split(",") if u.strip()]
 
     @property
     def gemini_fallback_model_list(self) -> list[str]:
