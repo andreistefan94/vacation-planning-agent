@@ -31,7 +31,7 @@ from vacation_agent.memory.checkpointer import open_checkpointer
 from vacation_agent.memory.store import get_store
 from vacation_agent.rag.refresh import load_state as corpus_refresh_state
 from vacation_agent.rag.refresh import refresh_loop
-from vacation_agent.rag.retriever import index_size, warm_up_embeddings
+from vacation_agent.rag.retriever import index_size
 
 log = logging.getLogger(__name__)
 
@@ -132,7 +132,8 @@ def create_app(service: ChatService | None = None) -> FastAPI:
             # Load the embedding model + open the index now, not on the first guide question.
             chunks = await asyncio.to_thread(index_size)
             log.info("RAG index: %d chunks in collection %s", chunks, settings.collection_name)
-            await asyncio.to_thread(warm_up_embeddings)
+            # No embedding warm-up here: it adds ~90 MB per instance at startup, which pushed live instances
+            # over their 1 GiB memory limit (OOM-killed in a loop). The first guide question pays for it instead.
             refresher = asyncio.create_task(refresh_loop(), name="corpus-refresh")
             try:
                 yield
