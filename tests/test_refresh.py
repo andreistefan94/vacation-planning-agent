@@ -7,8 +7,11 @@ import respx
 
 from vacation_agent.config import get_settings
 from vacation_agent.rag import refresh
+from vacation_agent.rag.catalog import city_from_url
 from vacation_agent.rag.fetch import API_URL, guide_document, write_guide
-from vacation_agent.rag.ingest import WIKIVOYAGE_URLS, permalink
+from vacation_agent.rag.ingest import permalink
+
+WIKIVOYAGE_URLS = {city_from_url(u): u for u in get_settings().corpus_page_list}
 
 
 def test_permalink_points_to_the_indexed_revision():

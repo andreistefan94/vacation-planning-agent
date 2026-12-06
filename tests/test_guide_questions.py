@@ -94,3 +94,17 @@ async def test_guide_question_keeps_the_destination_being_planned(api, fake_llm)
     assert "Wikivoyage – Barcelona" in r2["reply"]
     state = await api.service.graph.aget_state({"configurable": {"thread_id": r1["conversation_id"]}})
     assert state.values["request"]["destination_city_en"] == "Rome"
+
+
+async def test_city_outside_the_corpus_is_reported_in_romanian(api, fake_llm):
+    fake_llm.analyses = {
+        "Atena": TurnAnalysis(
+            trip=TripRequest(),
+            intents=["guide_question"],
+            guide_question_en="Athens: main sights",
+            guide_city_en="Athens",
+        )
+    }
+    r = await chat(api, "Ce obiective merită văzute în Atena?")
+    assert "nu conțin" in r["reply"] and "Am ghiduri doar pentru:" in r["reply"] and "Barcelona" in r["reply"]
+    assert "not covered" not in r["reply"]  # the tool's English note is not shown to the user

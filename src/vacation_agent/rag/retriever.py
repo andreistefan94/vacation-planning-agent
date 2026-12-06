@@ -9,13 +9,11 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from vacation_agent.config import get_settings
-from vacation_agent.rag.ingest import WIKIVOYAGE_URLS, canonical_city
+from vacation_agent.rag.catalog import canonical_city, corpus_cities
 
 log = logging.getLogger(__name__)
 
 _vectorstore = None
-
-CORPUS_CITIES = list(WIKIVOYAGE_URLS)
 
 
 def get_vectorstore():
@@ -55,9 +53,7 @@ def index_size() -> int:
 
 class GuideSearchInput(BaseModel):
     query: str = Field(description="What to look up, in English (e.g. 'getting from the airport to the centre').")
-    city: str | None = Field(
-        default=None, description=f"Restrict to one destination. Corpus covers: {', '.join(CORPUS_CITIES)}."
-    )
+    city: str | None = Field(default=None, description="Restrict to one destination city (English name, e.g. 'Rome').")
 
 
 async def search_travel_guide(query: str, city: str | None = None) -> dict[str, Any]:
@@ -71,7 +67,7 @@ async def search_travel_guide(query: str, city: str | None = None) -> dict[str, 
             "ok": True,
             "results": [],
             "in_corpus": False,
-            "note": f"'{city}' is not covered by the guide corpus ({', '.join(CORPUS_CITIES)}).",
+            "note": f"'{city}' is not covered by the guide corpus ({', '.join(corpus_cities())}).",
         }
     if index_size() == 0:
         return {"ok": False, "error": "The travel guide index is empty (run `pdm run ingest`)."}

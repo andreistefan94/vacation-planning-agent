@@ -57,6 +57,7 @@ fmt = "ruff format src tests"
 ingest = "python -m vacation_agent.rag.ingest"
 fetch-corpus = "python -m vacation_agent.rag.fetch"
 refresh-corpus = "python -m vacation_agent.rag.refresh"
+calibrate-rag = "python -m vacation_agent.rag.calibrate"
 graph = "python -m vacation_agent.graph.orchestrator"
 
 [tool.pytest.ini_options]

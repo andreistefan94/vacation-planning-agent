@@ -178,6 +178,38 @@ async def test_preference_saved_only_after_confirmation(api, fake_llm):
     assert (await api.get("/users/mem/preferences")).json()["preferences"] == []
 
 
+async def test_several_preferences_are_confirmed_with_one_yes(api, fake_llm):
+    fake_llm.analyses = {
+        "permanent": TurnAnalysis(
+            trip=TripRequest(),
+            intents=["state_preference"],
+            preference_candidates=[
+                PreferenceCandidate(
+                    text="Prefer hoteluri cu mic dejun inclus", category="hotel_breakfast", explicitly_permanent=True
+                ),
+                PreferenceCandidate(
+                    text="Evit zborurile înainte de ora 8", category="flight_times", explicitly_permanent=True
+                ),
+            ],
+        ),
+        "ambele": TurnAnalysis(trip=TripRequest(), intents=["other"], preference_confirmation="yes"),
+    }
+    r1 = await chat(api, "Reține permanent: mic dejun inclus și fără zboruri înainte de 8", user_id="two")
+    assert "„Prefer hoteluri cu mic dejun inclus” și „Evit zborurile înainte de ora 8”" in r1["reply"]
+    assert r1["reply"].count("(da/nu)") == 1  # one question for both
+    assert (await api.get("/users/two/preferences")).json()["preferences"] == []
+
+    r2 = await chat(api, "Da, salvează ambele", r1["conversation_id"], user_id="two")
+    assert "Am reținut preferințele" in r2["reply"] and "(da/nu)" not in r2["reply"]
+    assert sorted((await api.get("/users/two/preferences")).json()["preferences"]) == [
+        "Evit zborurile înainte de ora 8",
+        "Prefer hoteluri cu mic dejun inclus",
+    ]
+    history = (await api.get(f"/conversations/{r1['conversation_id']}")).json()["messages"]
+    saves = [tc for m in history for tc in m["tool_calls"] if tc["name"] == "save_user_preference"]
+    assert len(saves) == 2
+
+
 async def test_forget_request_deletes_preferences_through_a_tool(api, fake_llm):
     fake_llm.analyses = {
         "mereu": TurnAnalysis(

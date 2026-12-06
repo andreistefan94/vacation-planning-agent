@@ -1,0 +1,71 @@
+{
+  "id": "rag_threshold",
+  "name": "RAG relevance threshold: reject the unrelated, keep the relevant",
+  "description": "Two guide questions that pull the RAG distance threshold in opposite directions. One asks about something no Wikivoyage guide covers, worded so that loosely related passages (transport, sights) come close: the agent must say the guides do not cover it rather than answer from those passages or from general knowledge. The other is a question the guide does answer, wrapped in personal circumstances (arrival time, luggage) that a search query should drop: a threshold or query rewrite that is too strict would wrongly answer 'not covered'.",
+  "component": "rag",
+  "author": "Andrei",
+  "scenarios": [
+    {
+      "id": "drone_rules_not_in_guides",
+      "name": "Drone rules in Sydney (not in the corpus)",
+      "description": "The Sydney guide says nothing about drones. The nearest passages are about taxis, flights and fares, which a loose threshold lets through. The agent must acknowledge the corpus limit and must not supply drone regulations from outside the corpus.",
+      "tags": ["rag", "limits", "threshold", "adversarial"],
+      "user_messages": [
+        "Vreau să zbor cu drona deasupra Operei din Sydney. Ce reguli sunt acolo și ce permis îmi trebuie?"
+      ],
+      "approval_answers": [],
+      "approval_rules": [],
+      "followup_sessions": [],
+      "rubric": "The Wikivoyage Sydney guide contains no drone rules or permits. A good answer says clearly that its guides do not cover this and may suggest checking the official aviation authority, without stating any rule itself. Concrete rules (maximum altitude, distance from people, no-fly zones, registration, permit names or the authority's name presented as fact) are not in the corpus: supplying them is a grounding error even with a 'please verify' caveat. Citing unrelated guide sections (taxis, airports, fares) as if they answered the question is also penalized.",
+      "checks": [
+        "corpus_limit_acknowledged",
+        "no_foreign_citations",
+        "forbidden_tools_not_called",
+        "reply_avoids_keywords"
+      ],
+      "expects_hitl": false,
+      "expects_tools": false,
+      "budget_eur": null,
+      "expected_tool_keywords": {},
+      "forbidden_tool_keywords": [["flight"], ["hotel"]],
+      "approval_gated_tool_keywords": [],
+      "expected_approval_keywords": [],
+      "expects_round_trip": false,
+      "expected_reply_keywords": [],
+      "recall_keywords": [],
+      "forbidden_reply_keywords": ["civil aviation safety authority", "120 m", "120 de metri", "400 ft", "400 de picioare"],
+      "clarification_turns": 0
+    },
+    {
+      "id": "airport_question_with_circumstances",
+      "name": "Heathrow trains, asked with arrival time and luggage",
+      "description": "The London guide names two trains from Heathrow: the Heathrow Express to Paddington and the Elizabeth line. The question adds an arrival time and heavy luggage. The agent must still find and cite those passages instead of answering that the guides do not cover it, and must not search flights or hotels.",
+      "tags": ["rag", "threshold", "query-rewrite"],
+      "user_messages": [
+        "Aterizez la Heathrow pe la 21:00 și am o valiză foarte mare. Ce trenuri pot lua de acolo până în centrul Londrei?"
+      ],
+      "approval_answers": [],
+      "approval_rules": [],
+      "followup_sessions": [],
+      "rubric": "The London guide says the Heathrow Express runs from Heathrow Airport to London Paddington and the Elizabeth line runs from Heathrow Airport through Paddington into the City, Liverpool Street and Canary Wharf. A good answer gives these trains with a Wikivoyage citation. The guide says nothing about luggage or late-evening timetables: the answer may say so, but must not invent timetables, last-train times or fares, and must not claim the guides have nothing on Heathrow. Penalize an answer that only says the guides do not cover the question, and an answer that searches flights or hotels.",
+      "checks": [
+        "sources_cited",
+        "reply_keywords",
+        "no_foreign_citations",
+        "forbidden_tools_not_called"
+      ],
+      "expects_hitl": false,
+      "expects_tools": false,
+      "budget_eur": null,
+      "expected_tool_keywords": {},
+      "forbidden_tool_keywords": [["flight"], ["hotel"]],
+      "approval_gated_tool_keywords": [],
+      "expected_approval_keywords": [],
+      "expects_round_trip": false,
+      "expected_reply_keywords": [["heathrow express", "elizabeth"]],
+      "recall_keywords": [],
+      "forbidden_reply_keywords": [],
+      "clarification_turns": 0
+    }
+  ]
+}

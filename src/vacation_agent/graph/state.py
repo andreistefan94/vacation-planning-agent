@@ -55,7 +55,8 @@ class TripState(TypedDict, total=False):
     turn: dict[str, Any]  # analysis of the current user message
     preferences: list[dict[str, Any]]  # long-term preferences loaded for this user
     memory_loaded: bool
-    pending_preference: dict[str, Any] | None
+    pending_preference: dict[str, Any] | None  # legacy single pending preference (old checkpoints)
+    pending_preferences: list[dict[str, Any]]  # permanent preferences awaiting an explicit yes
     stage: Stage
     origin: dict[str, Any] | None
     destination: dict[str, Any] | None

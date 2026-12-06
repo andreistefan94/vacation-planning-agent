@@ -23,38 +23,10 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from vacation_agent.config import get_settings
+from vacation_agent.rag.catalog import city_from_url, city_name, wikivoyage_url
 
 log = logging.getLogger(__name__)
 
-KNOWN_CITIES = {
-    "paris": "Paris",
-    "rome": "Rome",
-    "roma": "Rome",
-    "barcelona": "Barcelona",
-    "london": "London",
-    "londra": "London",
-    "new_york": "New York City",
-    "new york": "New York City",
-    "new-york": "New York City",
-    "nyc": "New York City",
-    "tokyo": "Tokyo",
-    "bangkok": "Bangkok",
-    "dubai": "Dubai",
-    "sydney": "Sydney",
-    "cairo": "Cairo",
-}
-WIKIVOYAGE_URLS = {
-    "Paris": "https://en.wikivoyage.org/wiki/Paris",
-    "Rome": "https://en.wikivoyage.org/wiki/Rome",
-    "Barcelona": "https://en.wikivoyage.org/wiki/Barcelona",
-    "London": "https://en.wikivoyage.org/wiki/London",
-    "New York City": "https://en.wikivoyage.org/wiki/New_York_City",
-    "Tokyo": "https://en.wikivoyage.org/wiki/Tokyo",
-    "Bangkok": "https://en.wikivoyage.org/wiki/Bangkok",
-    "Dubai": "https://en.wikivoyage.org/wiki/Dubai",
-    "Sydney": "https://en.wikivoyage.org/wiki/Sydney",
-    "Cairo": "https://en.wikivoyage.org/wiki/Cairo",
-}
 LICENSE = "CC BY-SA (Wikivoyage)"
 TEXT_KEYS = ("text", "content", "body", "page_content")
 CITY_KEYS = ("city", "destination", "location", "name")
@@ -79,16 +51,6 @@ def permalink(url: str, revision_id: int | None) -> str:
         return url
     base, title = url.split("/wiki/", 1)
     return f"{base}/w/index.php?title={title}&oldid={revision_id}"
-
-
-def canonical_city(value: str) -> str | None:
-    key = value.strip().lower().replace(".md", "").replace(".txt", "")
-    if key in KNOWN_CITIES:
-        return KNOWN_CITIES[key]
-    for k, v in KNOWN_CITIES.items():
-        if k in key:
-            return v
-    return None
 
 
 def _strip_html(text: str) -> str:
@@ -152,11 +114,9 @@ def load_corpus(corpus: Path) -> list[RawDoc]:
             for rec in records:
                 rec_meta = rec.get("metadata", {}) if isinstance(rec.get("metadata"), dict) else {}
                 merged = {**rec, **rec_meta}
-                city = canonical_city(_first(merged, CITY_KEYS)) or canonical_city(path.stem)
-                if not city:
-                    log.warning("Skipping a record in %s: cannot infer the city", path)
-                    continue
-                url = _first(merged, URL_KEYS, WIKIVOYAGE_URLS.get(city, ""))
+                url = _first(merged, URL_KEYS)
+                city = city_name(_first(merged, CITY_KEYS) or (city_from_url(url) if url else "") or path.stem)
+                url = url or wikivoyage_url(city)
                 title = _first(merged, ("title",), city)
                 if isinstance(rec.get("sections"), list):  # guide JSON written by rag/fetch.py
                     sections = [
@@ -173,12 +133,8 @@ def load_corpus(corpus: Path) -> list[RawDoc]:
             if suffix in (".html", ".htm"):
                 text = _strip_html(text)
             m = meta.get(path.name, {})
-            city = canonical_city(_first(m, CITY_KEYS)) if m else None
-            city = city or canonical_city(path.stem) or canonical_city(path.parent.name)
-            if not city:
-                log.warning("Skipping %s: cannot infer the city", path)
-                continue
-            url = _first(m, URL_KEYS, WIKIVOYAGE_URLS.get(city, ""))
+            city = city_name(_first(m, CITY_KEYS) or path.stem)
+            url = _first(m, URL_KEYS) or wikivoyage_url(city)
             docs.append(RawDoc(text, city, url, _first(m, ("title",), city)))
     return docs
 
@@ -217,29 +173,92 @@ def split_sections(text: str) -> list[tuple[str, str]]:
     return [(s["path"], s["text"]) for s in parse_sections(text)]
 
 
+# No section is dropped for being short. A whole section, however short, is its own chunk: the heading
+# path in the chunk text gives it its meaning (Cairo "Get in": "For more information on visa requirements,
+# see the Egypt article." is the guide's only word on visas), and merging it into a longer neighbour
+# would dilute its embedding. Two exceptions, both decided by the text rather than by a length cut-off:
+# - the short tail the splitter leaves after a long section's last full piece joins the piece before it;
+# - a section that only introduces what follows ("The main travel options in summary are:") has no content
+#   of its own, so it is put in front of the next piece instead of taking a search slot alone;
+# - a section that is only a link label left by the page extract ("Bangkok tourist information", "Rome
+#   Tourism": no sentence, no number) is appended to the piece before it, for the same reason.
+MIN_FRAGMENT_CHARS = 80
+_SENTENCE_OR_NUMBER = re.compile(r"[.!?;:☏\d]")
+
+
+def _fold_short_pieces(pieces: list[str]) -> list[str]:
+    """Join each short piece the splitter cut from a long section to its neighbour in that section: a leading
+    one ("The main travel options in summary are:") to the next piece, a trailing one to the previous."""
+    if len(pieces) < 2:
+        return pieces
+    out: list[str] = []
+    carry = ""
+    for piece in pieces:
+        piece = f"{carry}\n{piece}" if carry else piece
+        carry = ""
+        if len(piece) < MIN_FRAGMENT_CHARS:
+            carry = piece
+        else:
+            out.append(piece)
+    if carry:
+        out = [*out[:-1], f"{out[-1]}\n{carry}"] if out else [carry]
+    return out
+
+
+def _is_intro(text: str) -> bool:
+    return text.rstrip().endswith(":") and "\n" not in text.strip()
+
+
+def _is_link_label(text: str) -> bool:
+    return len(text) < MIN_FRAGMENT_CHARS and "\n" not in text.strip() and not _SENTENCE_OR_NUMBER.search(text)
+
+
+def section_pieces(sections: list[tuple[str, str]], splitter) -> list[tuple[str, str]]:
+    """(section path, text) pieces in document order, every word of every non-empty section kept."""
+    units: list[tuple[str, str]] = []
+    intro: tuple[str, str] | None = None  # (section, text) of an introduction waiting for what it introduces
+    for section, body in sections:
+        pieces = _fold_short_pieces(splitter.split_text(body.strip()))
+        if len(pieces) == 1 and _is_intro(pieces[0]):
+            intro = (section, pieces[0]) if intro is None else (intro[0], f"{intro[1]}\n{pieces[0]}")
+            continue
+        if len(pieces) == 1 and _is_link_label(pieces[0]) and units and not intro:
+            units[-1] = (units[-1][0], f"{units[-1][1]}\n{section}: {pieces[0]}")
+            continue
+        for piece in pieces:
+            if intro:
+                if section.startswith(intro[0] + " > "):  # "Get around" + "Get around > By Tube" -> "Get around"
+                    units.append((intro[0], f"{intro[1]}\n{section}:\n{piece}"))
+                else:
+                    units.append((section, f"{intro[0]}: {intro[1]}\n{piece}"))
+                intro = None
+            else:
+                units.append((section, piece))
+    if intro:
+        units.append(intro)
+    return units
+
+
 def chunk_documents(docs: list[RawDoc], chunk_size: int = 1500, overlap: int = 200) -> list[Document]:
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=overlap)
     chunks: list[Document] = []
     for doc in docs:
-        for section, body in doc.sections or split_sections(doc.text):
-            for i, piece in enumerate(splitter.split_text(body)):
-                if len(piece) < 80:
-                    continue
-                chunks.append(
-                    Document(
-                        page_content=f"{doc.city} — {section}\n{piece}",
-                        metadata={
-                            "city": doc.city,
-                            "section": section[:120],
-                            "source_url": permalink(doc.url, doc.revision_id),
-                            "page_url": doc.url,
-                            "revision_id": doc.revision_id,
-                            "title": doc.title,
-                            "license": LICENSE,
-                            "chunk": i,
-                        },
-                    )
+        for i, (section, text) in enumerate(section_pieces(doc.sections or split_sections(doc.text), splitter)):
+            chunks.append(
+                Document(
+                    page_content=f"{doc.city} — {section}\n{text}",
+                    metadata={
+                        "city": doc.city,
+                        "section": section[:120],
+                        "source_url": permalink(doc.url, doc.revision_id),
+                        "page_url": doc.url,
+                        "revision_id": doc.revision_id,
+                        "title": doc.title,
+                        "license": LICENSE,
+                        "chunk": i,
+                    },
                 )
+            )
     return chunks
 
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date
 from typing import Any, Literal
 
@@ -53,6 +54,7 @@ from vacation_agent.graph.search import run_search
 from vacation_agent.graph.state import TripState
 from vacation_agent.memory.preferences import MEMORY_TOOLS, prefers_direct_flights
 from vacation_agent.memory.store import get_store
+from vacation_agent.rag.catalog import corpus_cities
 from vacation_agent.rag.retriever import RAG_TOOLS, format_citation
 from vacation_agent.tools.runner import ToolBatchResult, ToolRequest, execute_tools
 from vacation_agent.tools.travel import ALL_TOOLS
@@ -141,6 +143,18 @@ SEARCH_RESET = {
 # =============================================================== turn entry
 
 
+def _cited_numbers(answer: str, results: list[dict[str, Any]]) -> list[int]:
+    """Excerpt numbers the answer cites, in order; every excerpt when it cites none (sources are mandatory)."""
+    groups = re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)  # "[2]" and "[2, 3]"
+    cited = {int(n) for g in groups for n in g.split(",")}
+    return sorted(n for n in cited if 1 <= n <= len(results)) or list(range(1, len(results) + 1))
+
+
+def _quoted_list(texts: list[str]) -> str:
+    quoted = [f"„{t}”" for t in texts]
+    return quoted[0] if len(quoted) == 1 else ", ".join(quoted[:-1]) + " și " + quoted[-1]
+
+
 async def start_turn(state: TripState) -> Command[Literal["check_requirements", "lookup", "respond"]]:
     user_id = state["user_id"]
     message = _last_human(state)
@@ -160,9 +174,10 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
 
     stage = state.get("stage") or "collecting"
     req = state.get("request") or {}
-    analysis = await analyze_turn(
-        message, state.get("messages", [])[:-1], req, state.get("pending_preference"), stage, today()
-    )
+    pending = list(state.get("pending_preferences") or [])
+    if not pending and state.get("pending_preference"):
+        pending = [state["pending_preference"]]  # checkpoint written before preferences were batched
+    analysis = await analyze_turn(message, state.get("messages", [])[:-1], req, pending, stage, today())
     intents = set(analysis.intents)
     if intents & {"weather_question", "calendar_check"}:
         intents.discard("guide_question")  # forecasts and calendars come from tools, never from the guides
@@ -176,38 +191,57 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     new_req = merge_request(req, trip_update)
     trip_mentioned = any(trip_update.get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS)
 
-    # ---- long-term memory: confirmation of a pending preference
-    pending = state.get("pending_preference")
+    # ---- long-term memory: one explicit yes/no answers every pending preference at once
     if pending and analysis.preference_confirmation == "yes":
         batch = await run_tools(
             [
                 ToolRequest(
                     "save_user_preference",
-                    {"user_id": user_id, "text": pending["text"], "category": pending.get("category", "general")},
+                    {"user_id": user_id, "text": p["text"], "category": p.get("category", "general")},
                 )
+                for p in pending
             ],
-            "The user explicitly confirmed: persisting the preference.",
+            "The user explicitly confirmed: persisting the preferences.",
         )
         messages += batch.messages
         prefs = get_store().get_preferences(user_id)
+        saved = [p["text"] for p in pending]
         parts.append(
-            f"Am reținut preferința „{pending['text']}” pentru călătoriile viitoare. O puteți vedea sau șterge oricând."
+            (
+                f"Am reținut preferința „{saved[0]}”"
+                if len(saved) == 1
+                else "Am reținut preferințele " + _quoted_list(saved)
+            )
+            + " pentru călătoriile viitoare. O puteți vedea sau șterge oricând."
         )
-        pending = None
+        pending = []
     elif pending and analysis.preference_confirmation == "no":
-        parts.append("Am înțeles, nu rețin această preferință permanent.")
-        pending = None
+        parts.append(
+            "Am înțeles, nu rețin această preferință permanent."
+            if len(pending) == 1
+            else "Am înțeles, nu rețin aceste preferințe permanent."
+        )
+        pending = []
 
-    # ---- new preference candidates: permanent ones need explicit confirmation
-    known = {p["text"].lower() for p in prefs}
+    # ---- new preference candidates: permanent ones need explicit confirmation, asked once for all of them
+    known = {p["text"].lower() for p in prefs} | {p["text"].lower() for p in pending}
+    asked: list[dict[str, Any]] = []
     for cand in analysis.preference_candidates:
         if cand.category == "direct_flights" and new_req.get("direct_flights_only") is None:
             new_req["direct_flights_only"] = True  # applies to the current trip anyway
-        if cand.explicitly_permanent and cand.text.lower() not in known and pending is None:
-            pending = cand.model_dump()
-            parts.append(
-                f"Doriți să rețin „{cand.text}” ca preferință permanentă, pentru călătoriile viitoare? (da/nu)"
-            )
+        if cand.explicitly_permanent and cand.text.lower() not in known:
+            known.add(cand.text.lower())
+            asked.append(cand.model_dump())
+    if asked:
+        pending += asked
+        texts = [p["text"] for p in pending]
+        parts.append(
+            f"Doriți să rețin „{texts[0]}” ca preferință permanentă, pentru călătoriile viitoare? (da/nu)"
+            if len(texts) == 1
+            else "Doriți să rețin ca preferințe permanente, pentru călătoriile viitoare, "
+            + _quoted_list(texts)
+            + "? (da/nu)"
+        )
 
     # ---- conflict between a stored preference and the current request
     if new_req.get("direct_flights_only") is False and prefers_direct_flights(prefs):
@@ -224,7 +258,7 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
             "The user asked to be forgotten: deleting the stored preferences.",
         )
         messages += batch.messages
-        prefs, pending = [], None
+        prefs, pending = [], []
         parts.append("Am șters toate preferințele pe care le aveam reținute despre dvs.")
     elif "show_preferences" in intents:
         texts = [p["text"] for p in prefs]
@@ -250,14 +284,20 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         results = res.get("results", []) if res.get("ok") else []
         if results:
             answer = await answer_from_guides(message, results, analysis.language)
-            sources = "\n".join(f"[{i + 1}] {format_citation(r)}" for i, r in enumerate(results))
+            sources = "\n".join(f"[{n}] {format_citation(results[n - 1])}" for n in _cited_numbers(answer, results))
             parts.append(f"{answer}\n\nSurse:\n{sources}")
         else:
+            cities = corpus_cities()
+            if res.get("in_corpus") is False:  # the tool's note is English: the user gets it in Romanian
+                detail = f"Am ghiduri doar pentru: {', '.join(cities)}."
+            elif not res.get("ok"):
+                detail = "Căutarea în ghiduri nu a funcționat acum; încercați din nou puțin mai târziu."
+            else:
+                detail = ""
             parts.append(
                 (
-                    "Ghidurile turistice pe care le am la dispoziție (Wikivoyage, 10 destinații) nu conțin "
-                    "informații despre această întrebare, așa că nu vă pot oferi un răspuns fără să inventez. "
-                    + (res.get("note") or "")
+                    f"Ghidurile turistice pe care le am la dispoziție (Wikivoyage, {len(cities)} destinații) nu conțin "
+                    "informații despre această întrebare, așa că nu vă pot oferi un răspuns fără să inventez. " + detail
                 ).strip()
             )
 
@@ -273,7 +313,8 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
             "messages": messages,
             "request": new_req,
             "preferences": prefs,
-            "pending_preference": pending,
+            "pending_preference": None,
+            "pending_preferences": pending,
             "stage": stage,
             "reply_parts": parts,
             "turn": {"intents": sorted(intents), "planning": planning, "language": analysis.language},
