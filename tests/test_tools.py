@@ -43,10 +43,26 @@ async def test_calendar_busy_days_and_insert(travel_api):
     travel_api.calendar_events.append(
         {"summary": "Work", "start": {"date": "2026-12-20"}, "end": {"date": "2026-12-22"}}
     )
-    res = await travel.check_calendar_availability(date(2026, 12, 18), date(2026, 12, 25))
+    res = await travel.check_calendar_availability("u1", date(2026, 12, 18), date(2026, 12, 25))
     assert [d["date"] for d in res["busy_days"]] == ["2026-12-20", "2026-12-21"]
-    ins = await travel.add_calendar_event("Trip", date(2026, 12, 18), date(2026, 12, 25))
+    ins = await travel.add_calendar_event("u1", "Trip", date(2026, 12, 18), date(2026, 12, 25))
     assert ins["ok"] and travel_api.inserted[0]["end"] == {"date": "2026-12-26"}
+
+
+async def test_calendar_is_per_user_and_the_work_calendar_is_never_written(travel_api):
+    # Course convention: write only to /calendars/{user_id}; availability = primary + the user's own calendar.
+    await travel.add_calendar_event("alice", "Trip", date(2026, 12, 23), date(2026, 12, 24))
+    assert travel_api.inserted_into == ["alice"]
+    alice = await travel.check_calendar_availability("alice", date(2026, 12, 23), date(2026, 12, 24))
+    bob = await travel.check_calendar_availability("bob", date(2026, 12, 23), date(2026, 12, 24))
+    assert not alice["free"] and bob["free"]  # one user's trip does not block another user's dates
+    travel_api.calendar_events.append(
+        {"summary": "Work", "start": {"date": "2026-12-24"}, "end": {"date": "2026-12-25"}}
+    )
+    bob = await travel.check_calendar_availability("bob", date(2026, 12, 23), date(2026, 12, 24))
+    assert [d["summary"] for d in bob["busy_days"]] == ["Work"]  # the shared work calendar is still read
+    await travel.add_calendar_event("a/b?c", "Trip", date(2026, 12, 23), date(2026, 12, 24))
+    assert travel_api.inserted_into[-1] == "a/b?c"  # the id is escaped as one path segment
 
 
 async def test_budget_tool():

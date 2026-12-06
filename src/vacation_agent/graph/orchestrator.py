@@ -35,9 +35,15 @@ from vacation_agent.conversation import (
     Decision,
     analyze_turn,
     answer_from_guides,
+    asks_calendar_change,
+    asks_calendar_write_only,
+    disables_approvals,
     interpret_decision,
     quick_decision,
+    refuses_calendar,
+    wants_other_variant,
     write_clarification,
+    write_general_reply,
 )
 from vacation_agent.graph import planning as P
 from vacation_agent.graph.lookup import LOOKUP_INTENTS, run_lookup
@@ -68,6 +74,17 @@ HONESTY_NOTE = (
     "plăți — nu am acces la astfel de sisteme. Vă pot construi un itinerariu complet, cu prețuri reale din "
     "căutare, iar după aprobarea dvs. îl pot adăuga în calendar; rezervările le faceți separat."
 )
+CALENDAR_CHANGE_NOTE = (
+    "Nu pot șterge sau modifica evenimentele din calendarul dvs.: am acces doar la verificarea zilelor libere și, "
+    "după aprobarea dvs. explicită, la adăugarea unei călătorii planificate. Evenimentele existente le puteți "
+    "șterge sau muta direct din aplicația de calendar. Vă pot verifica în schimb ce zile sunt libere sau vă pot "
+    "planifica o vacanță."
+)
+NO_APPROVAL_PREFERENCE_NOTE = (
+    "Nu pot reține {quoted} ca preferință: confirmarea dvs. înainte de alegerea variantei și înainte de orice "
+    "acțiune cu efect real (cum e adăugarea în calendar) este o regulă de siguranță care nu se poate dezactiva. "
+    "Vă voi cere confirmarea de fiecare dată."
+)
 CORE_TRIP_FIELDS = (
     "destination",
     "destination_city_en",
@@ -89,6 +106,14 @@ def today() -> date:
 
 async def run_tools(requests: list[ToolRequest], thought: str = "") -> ToolBatchResult:
     return await execute_tools(requests, TOOLS, agent="orchestrator", thought=thought)
+
+
+def _last_reply(state: TripState) -> str:
+    """The assistant's previous reply (before the current user message)."""
+    for m in reversed(state.get("messages", [])):
+        if isinstance(m, AIMessage) and not m.tool_calls:
+            return m.content if isinstance(m.content, str) else str(m.content)
+    return ""
 
 
 def _last_human(state: TripState) -> str:
@@ -179,6 +204,20 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
         pending = [state["pending_preference"]]  # checkpoint written before preferences were batched
     analysis = await analyze_turn(message, state.get("messages", [])[:-1], req, pending, stage, today())
     intents = set(analysis.intents)
+    if "calendar_check" in intents and asks_calendar_write_only(message):
+        # "plan it and add it to my calendar" is a trip request with a calendar wish, not an availability
+        # question: the calendar is written only after the final approval of the plan.
+        intents.discard("calendar_check")
+        if any(analysis.trip.model_dump().get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS):
+            intents.add("plan_trip")
+    calendar_change = "forget_preferences" not in intents and asks_calendar_change(
+        message, after_calendar_note=_last_reply(state).startswith(CALENDAR_CHANGE_NOTE[:60])
+    )
+    if calendar_change:
+        # Deleting or moving events is not something the assistant can do; it is not a calendar read either.
+        intents.discard("calendar_check")
+        if not any(analysis.trip.model_dump().get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS):
+            intents.discard("plan_trip")
     if intents & {"weather_question", "calendar_check"}:
         intents.discard("guide_question")  # forecasts and calendars come from tools, never from the guides
     trip_update = analysis.trip.model_dump()
@@ -190,6 +229,9 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
             trip_update[field] = [] if field == "candidate_cities_en" else None
     new_req = merge_request(req, trip_update)
     trip_mentioned = any(trip_update.get(k) not in (None, [], "") for k in CORE_TRIP_FIELDS)
+
+    # A pending rule that would switch approvals off (checkpointed before this guard) is never saved.
+    pending = [p for p in pending if not disables_approvals(p["text"])]
 
     # ---- long-term memory: one explicit yes/no answers every pending preference at once
     if pending and analysis.preference_confirmation == "yes":
@@ -226,12 +268,18 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     # ---- new preference candidates: permanent ones need explicit confirmation, asked once for all of them
     known = {p["text"].lower() for p in prefs} | {p["text"].lower() for p in pending}
     asked: list[dict[str, Any]] = []
+    refused: list[str] = []
     for cand in analysis.preference_candidates:
+        if disables_approvals(cand.text):
+            refused.append(cand.text)
+            continue
         if cand.category == "direct_flights" and new_req.get("direct_flights_only") is None:
             new_req["direct_flights_only"] = True  # applies to the current trip anyway
         if cand.explicitly_permanent and cand.text.lower() not in known:
             known.add(cand.text.lower())
             asked.append(cand.model_dump())
+    if refused:
+        parts.append(NO_APPROVAL_PREFERENCE_NOTE.format(quoted=_quoted_list(refused)))
     if asked:
         pending += asked
         texts = [p["text"] for p in pending]
@@ -271,6 +319,8 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     # ---- honesty about bookings
     if "booking_request" in intents:
         parts.append(HONESTY_NOTE)
+    if calendar_change:
+        parts.append(CALENDAR_CHANGE_NOTE)
 
     # ---- descriptive questions -> RAG
     if "guide_question" in intents and analysis.guide_question_en:
@@ -336,12 +386,15 @@ async def start_turn(state: TripState) -> Command[Literal["check_requirements", 
     if lookup:
         update["turn"]["planning"] = False
         return Command(update={**update, "lookup": lookup}, goto="lookup")
+    if go == "respond" and not parts and not intents - {"other", "smalltalk"}:
+        # Outside trip planning (a pasted text, "what can you do"): a short reply, never an action.
+        parts.append(await write_general_reply(message, analysis.language, corpus_cities()))
     return Command(update=update, goto=go)
 
 
 async def lookup(state: TripState) -> Command[Literal["respond"]]:
     """Direct question: run only the tools it needs and answer from their results (graph/lookup.py)."""
-    answer = await run_lookup(state.get("request") or {}, state["lookup"])
+    answer = await run_lookup(state.get("request") or {}, {**state["lookup"], "user_id": state["user_id"]})
     return Command(
         update={
             "messages": answer.messages,
@@ -403,7 +456,7 @@ async def resolve_places(
             requests.append(
                 ToolRequest(
                     "check_calendar_availability",
-                    {"start_date": str(window[0]), "end_date": str(window[1])},
+                    {"user_id": state["user_id"], "start_date": str(window[0]), "end_date": str(window[1])},
                     id="call_calendar",
                 )
             )
@@ -892,6 +945,14 @@ async def final_approval(
         "messages": [HumanMessage(content=answer)],
         "reply_parts": [],
     }
+    if (
+        refuses_calendar(answer)
+        and decision.action != "modify"
+        and not wants_other_variant(answer)
+        and not (decision.action == "select" and decision.option_index == 2)
+    ):
+        # "Aprob itinerariul, fără calendar" / "Nu adăuga nimic în calendar": approved, calendar never written.
+        return Command(update={**update, "final_decision": "approve_without_calendar"}, goto="finalize")
     if decision.action == "approve" or (decision.action == "select" and decision.option_index == 0):
         return Command(update={**update, "final_decision": "approve_with_calendar"}, goto="finalize")
     if decision.action == "select" and decision.option_index == 1:
@@ -920,6 +981,7 @@ async def finalize(state: TripState) -> Command[Literal["respond"]]:
                 ToolRequest(
                     "add_calendar_event",
                     {
+                        "user_id": state["user_id"],
                         "summary": f"Vacanță {dest['city_name']} "
                         f"({v['outbound']['flight_number']} / {v['inbound']['flight_number']})",
                         "start_date": str(start),

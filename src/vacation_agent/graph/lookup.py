@@ -92,12 +92,12 @@ async def answer_calendar(req: dict[str, Any], lk: dict[str, Any], out: Answer) 
             [
                 ToolRequest(
                     "check_calendar_availability",
-                    {"start_date": str(start), "end_date": str(end)},
+                    {"user_id": lk["user_id"], "start_date": str(start), "end_date": str(end)},
                     id="call_cal_requested",
                 ),
                 ToolRequest(
                     "check_calendar_availability",
-                    {"start_date": str(after[0]), "end_date": str(after[1])},
+                    {"user_id": lk["user_id"], "start_date": str(after[0]), "end_date": str(after[1])},
                     id="call_cal_after",
                 ),
             ],
