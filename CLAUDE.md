@@ -60,7 +60,12 @@ available; run modules directly instead, e.g. `python -m vacation_agent.rag.inge
 
 The corpus format is one JSON file per city: `{city, title, url, license, revision_id, retrieved_at,
 sections: [{heading, path, level, text}]}`. `path` (e.g. "Get in > By plane") becomes the chunk's `section`
-metadata, which is used in citations. Configuration lives in `.env` (see `.env.example`).
+metadata, which is used in citations.
+
+Configuration is layered like Spring profiles (`config.py`), strongest first: real environment variables (the
+secrets, on the deploy platform), `.env` (local secrets, never committed, see `.env.example`),
+`config/<APP_ENV>.env` (committed, non-secret; `APP_ENV` defaults to `local`, the image sets `prod`), then the
+defaults in `Settings`. Never put a secret in `config/` (a test checks it). An unknown `APP_ENV` stops startup.
 `DATA_DIR` holds the checkpoints, long-term memory and Chroma index (all SQLite or local files).
 
 ## Architecture
@@ -143,7 +148,8 @@ The corpus updates itself:
 - Citations use the revision permalink (`...index.php?title=X&oldid=<revision_id>`).
 
 ### Tracing (LangSmith)
-- `config.get_settings()` calls `load_dotenv()` so the `LANGSMITH_*` variables from `.env` reach LangChain.
+- `config.get_settings()` exports `.env` and the profile file with `load_dotenv()` (real env first), so the
+  `LANGSMITH_*` variables reach LangChain. `config/prod.env` sets `LANGSMITH_AGENT_ENVIRONMENT=prod`, `local.env` `local`.
 - `ChatService.chat` names each run `chat_turn`/`resume_turn` and attaches `conversation_id`/`user_id` metadata.
   Each graph node (e.g. `search`) appears as a child run, with its LLM and tool calls nested under it.
 

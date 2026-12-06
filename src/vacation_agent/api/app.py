@@ -25,7 +25,7 @@ from vacation_agent.api.schemas import (
     PendingApproval,
     PreferencesResponse,
 )
-from vacation_agent.config import get_settings
+from vacation_agent.config import active_profile, get_settings
 from vacation_agent.graph.orchestrator import build_graph
 from vacation_agent.memory.checkpointer import open_checkpointer
 from vacation_agent.memory.store import get_store
@@ -164,6 +164,7 @@ def create_app(service: ChatService | None = None) -> FastAPI:
         refresh = corpus_refresh_state()
         return {
             "status": "ok",
+            "profile": active_profile(),
             "rag": {k: refresh.get(k) for k in ("last_run", "status", "changed")} if refresh else None,
         }
 
