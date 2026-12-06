@@ -1,7 +1,15 @@
-"""Application settings loaded from environment variables / .env."""
+"""Application settings, layered like Spring profiles.
+
+Precedence, strongest first:
+1. real environment variables (on the deploy platform: the secrets);
+2. `.env` (not committed: local secrets and personal overrides);
+3. `config/<APP_ENV>.env` (committed: the profile's non-secret settings; APP_ENV defaults to "local");
+4. the defaults in `Settings`.
+"""
 
 from __future__ import annotations
 
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -9,9 +17,31 @@ from pathlib import Path
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_PROFILE = "local"
+SECRETS_FILE = Path(".env")
+
+
+class UnknownProfile(RuntimeError):
+    """APP_ENV names a profile with no config/<profile>.env file."""
+
+
+def active_profile() -> str:
+    return (os.getenv("APP_ENV") or DEFAULT_PROFILE).strip().lower()
+
+
+def profile_file(profile: str | None = None) -> Path:
+    """The committed settings file of a profile: CONFIG_DIR (default "config") / <profile>.env."""
+    name = profile or active_profile()
+    path = Path(os.getenv("CONFIG_DIR") or "config") / f"{name}.env"
+    if not path.is_file():
+        # A typo in APP_ENV must not silently start the service with the wrong settings.
+        raise UnknownProfile(f"APP_ENV={name!r}: no settings file {path}")
+    return path
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # The env files are passed per instance (get_settings): the profile file depends on APP_ENV at load time.
+    model_config = SettingsConfigDict(env_file_encoding="utf-8", extra="ignore")
 
     # LLM
     google_api_key: str = ""
@@ -109,10 +139,14 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    # Export .env into os.environ too: libraries configured only through environment variables
-    # (LangSmith tracing: LANGSMITH_TRACING, LANGSMITH_API_KEY, LANGSMITH_PROJECT) read it from there.
-    # Variables already set in the real environment win.
-    load_dotenv(override=False)
-    settings = Settings()
+    profile = profile_file()
+    # Export both files into os.environ too: libraries configured only through environment variables
+    # (LangSmith tracing: LANGSMITH_TRACING, LANGSMITH_API_KEY, LANGSMITH_AGENT_ENVIRONMENT) read them from
+    # there. override=False keeps the first value seen, so load in precedence order: the real environment
+    # wins, then .env, then the profile.
+    load_dotenv(SECRETS_FILE, override=False)
+    load_dotenv(profile, override=False)
+    # For Settings itself, later files win and real environment variables beat both.
+    settings = Settings(_env_file=(profile, SECRETS_FILE))
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     return settings

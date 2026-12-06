@@ -81,7 +81,17 @@ A conversation is bound to the `user_id` that started it; another user gets 403.
 
 ## Configuration
 
-All settings are in `.env` (see [.env.example](.env.example)). The main ones:
+Settings are layered like Spring profiles, strongest first:
+
+1. real environment variables: on the deploy platform, only the secrets (`GOOGLE_API_KEY`, `DATABASE_URL`,
+   `LANGSMITH_API_KEY`, `LANGSMITH_AGENT_ID`, `WIKIMEDIA_CONTACT`);
+2. `.env`: the same secrets locally, never committed (see [.env.example](.env.example));
+3. `config/<APP_ENV>.env`: committed, non-secret settings of the profile. `APP_ENV` defaults to `local`
+   ([config/local.env](config/local.env)); the Docker image sets `prod` ([config/prod.env](config/prod.env));
+4. the defaults in `src/vacation_agent/config.py`.
+
+Any setting can be overridden at a higher level; an unknown `APP_ENV` stops startup. `GET /health` shows the
+active profile. The main settings:
 
 - `GOOGLE_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`.
 - Latency bounds: `LLM_TIMEOUT_S`, `SEARCH_LLM_BUDGET_S`, `ITINERARY_LLM_BUDGET_S` (the judge flags turns over 45 s).

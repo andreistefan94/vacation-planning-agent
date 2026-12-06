@@ -20,7 +20,8 @@ FALLBACK = "https://mock-fallback.test"
 os.environ["MOCK_API_BASE_URL"] = BASE
 os.environ["MOCK_API_FALLBACK_URL"] = FALLBACK
 os.environ["GOOGLE_API_KEY"] = ""
-os.environ["LANGSMITH_TRACING"] = "false"  # never send test runs to LangSmith (set before .env is loaded)
+os.environ["APP_ENV"] = "local"  # the same profile whatever the developer's shell exports
+os.environ["LANGSMITH_TRACING"] = "false"  # never send test runs to LangSmith (beats .env and the profile)
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 os.environ["HTTP_MAX_ATTEMPTS"] = "2"
 
