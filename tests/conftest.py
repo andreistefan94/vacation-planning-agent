@@ -51,21 +51,29 @@ def isolated(tmp_path, monkeypatch):
 
 
 class FakeLLM(BaseChatModel):
-    """Structured outputs are scripted by substring of the last message; free text is canned."""
+    """Structured outputs are scripted by substring of the last message; free text is canned; tool loops make
+    no tool calls unless ``tool_turns`` scripts them."""
 
     analyses: dict[str, Any] = Field(default_factory=dict)
     decisions: dict[str, Any] = Field(default_factory=dict)
     text: str = "- Ziua 1: sosire și plimbare prin centru.\n- Ziua 2: muzee."
+    # Scripted tool-loop turns, keyed by a tool name: when a loop binds that tool, each LLM step returns the
+    # next AIMessage of the list (tool calls or a final answer); once the list is empty it answers ``text``.
+    tool_turns: dict[str, list[AIMessage]] = Field(default_factory=dict)
+    bound: list[str] = Field(default_factory=list)
 
     @property
     def _llm_type(self) -> str:
         return "fake"
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
+        for name in self.bound:
+            if self.tool_turns.get(name):
+                return ChatResult(generations=[ChatGeneration(message=self.tool_turns[name].pop(0))])
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=self.text))])
 
-    def bind_tools(self, tools, **kwargs):  # no tool calls -> the search runs its deterministic plan
-        return self
+    def bind_tools(self, tools, **kwargs):  # unscripted: no tool calls -> the deterministic plans run
+        return self.model_copy(update={"bound": [getattr(t, "name", str(t)) for t in tools]})
 
     def with_structured_output(self, schema, **kwargs):
         def run(messages):

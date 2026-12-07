@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 15.0
     llm_max_retries: int = 1
     search_llm_budget_s: float = 20.0  # all LLM steps of the trip-search tool loop
+    variants_llm_budget_s: float = 10.0  # all LLM steps of the variant-composition tool loop
     itinerary_llm_budget_s: float = 25.0  # all attempts at writing the day-by-day programme
 
     # Mock travel APIs (primary + fallback mirror)

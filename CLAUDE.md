@@ -92,6 +92,15 @@ nodes. The module docstring contains the flow diagram.
   `SEARCH_LLM_BUDGET_S`) where the LLM picks flight, hotel, weather and guide searches, then code runs every
   required search it skipped (both flight legs with a ±1 day fallback, hotel list then offers, weather, guide)
   in parallel batches. Results go to `transport` / `accommodation` / `activities` in the state.
+- `build_variants` calls `graph/variants.compose_variants`: a second bounded tool loop (`VARIANTS_LLM_BUDGET_S`)
+  where the LLM picks 2-3 flight+hotel combinations from the searched offers (short ids O*/I*/H*), checks them
+  with `calculate_budget` and writes their label and rationale. Code keeps only proposals with pool ids
+  (available hotels; direct flights only when wanted and found), not rejected, distinct; prices every total with
+  `calculate_budget` (reusing the model's call when its numbers match); neutralises a label/rationale that fails
+  `verify_text`; and falls back to `planning.build_variants` below two valid proposals. HITL routing stays in code.
+- `generate_itinerary`: `planning.generate_program` is a bounded tool loop too; the writer may call
+  `search_travel_guide` (always filtered on the trip city, results numbered `cite_as` to continue the [n]
+  citations), then `verify_text`, one regeneration, and the template.
 - Business rules live in `graph/planning.py` and `graph/requirements.py`; `verify_text` checks the
   generated itinerary.
 - Direct questions skip planning: intents `weather_question`, `calendar_check` and `price_lookup` route
@@ -167,6 +176,7 @@ The corpus updates itself:
 
 ### Tests
 - `tests/conftest.py` defines `FakeLLM`: structured outputs are scripted by substring of the user
-  message, and `bind_tools` makes no tool calls, so the deterministic plans run. It also forces
+  message, and `bind_tools` makes no tool calls, so the deterministic plans run, unless `tool_turns[<tool name>]`
+  scripts the AIMessages of a loop that binds that tool (see `tests/test_variants.py`). It also forces
   tracing off.
 - `MockTravelApi` (respx) mirrors the mock API's response shapes.

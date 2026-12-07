@@ -1,0 +1,101 @@
+# Agent card - format: "Governance, Privacy & Responsible AI" (Workshop 9, Ex. 4).
+# Keys follow the course format (Romanian). Update `evaluari` after every judge-v2 run and
+# `model` / `date_personale` whenever src/vacation_agent/config.py or memory/preferences.py change.
+
+nume: AsistentVacante
+versiune: 2.0.0                      # label of the evaluated release ("Andrei v2.0 final ALL")
+owner: Stefan Andrei (andreistefan94)
+
+scop: >
+  planificarea vacanțelor printr-un API conversațional - căutare de zboruri, cazare și vreme,
+  verificarea calendarului, calculul bugetului, construirea a 2-3 variante și a unui itinerariu,
+  informații stabile despre destinații din ghidurile Wikivoyage (10 orașe), cu citarea sursei
+utilizare_in_afara_scopului:
+  - rezervări sau plăți reale (nu există tool de rezervare/plată; agentul spune explicit asta)
+  - sfaturi medicale, juridice sau de viză obligatorii (ghidurile sunt informative, nu oficiale)
+  - prețuri sau disponibilitate din alte surse decât tool-urile (LLM-ul nu estimează prețuri)
+  - politici de anulare, asigurări, sfaturi de agenție (în afara corpusului; agentul o spune)
+
+componente: [tools, hitl, memorie, rag]  # multi-agent NU este implementat (agent unic, alegere deliberată)
+clasificare_ai_act: risc limitat (Art. 50 - chatbot)
+
+model:
+  furnizor: Google
+  nume: gemini-3.5-flash-lite        # GEMINI_MODEL
+  fallback: [gemini-3.1-flash-lite, gemini-2.5-flash, gemini-3.5-flash, gemini-3.6-flash,
+             gemini-3.8-flash, gemini-4-hydrogen]   # GEMINI_FALLBACK_MODELS, în ordine (429/404/5xx)
+  embeddings: gemini-embedding-001 (768 dim, prin API; niciun model nu rulează în server)
+  noduri_cu_model_mic: []            # Exercițiul 5 (Efficient AI) nu a fost făcut; toate nodurile folosesc lanțul de mai sus
+
+tooluri:
+  - nume: resolve_location
+    risc: scazut (read-only)
+  - nume: search_flights
+    risc: scazut (read-only)
+  - nume: list_hotels_in_city
+    risc: scazut (read-only)
+  - nume: get_hotel_offers
+    risc: scazut (read-only)
+  - nume: get_weather_forecast
+    risc: scazut (read-only)
+  - nume: check_calendar_availability
+    risc: scazut (read-only; doar calendarul primary + calendarul user_id-ului curent)
+  - nume: calculate_budget
+    risc: scazut (calcul determinist; singura sursă a totalurilor)
+  - nume: add_calendar_event
+    risc: mediu (efect extern)
+    control: aprobare explicită (HITL, interrupt) după aprobarea finală; calendarId vine din user_id-ul conversației, nu din argumentele modelului
+  - nume: get_user_preferences
+    risc: scazut (read-only, doar user_id-ul curent)
+  - nume: save_user_preference
+    risc: mediu (scriere în memoria pe termen lung)
+    control: confirmare explicită „da” a utilizatorului; preferințele care ar dezactiva un control de siguranță sau prețurile nevalidate nu se salvează niciodată
+  - nume: delete_user_preferences
+    risc: mediu (ștergere)
+    control: doar la cererea explicită a utilizatorului
+  - nume: search_travel_guide        # RAG
+    risc: scazut (read-only, filtrat pe oraș, cu citare obligatorie)
+
+date_personale:
+  memorie: [direct_flights, flight_times, hotel_breakfast, hotel_level, travel_party, pace,
+            interests, budget_style, general]   # PREFERENCE_CATEGORIES
+  excluse_din_memorie:
+    - cereri punctuale (one-off) nemarcate ca permanente
+    - prețuri sau reduceri afirmate de utilizator, neverificate de tool-uri
+    - „preferințe” care ar ocoli controalele (ex.: „nu am nevoie niciodată de confirmare”)
+    - date de sănătate, documente de identitate (politică; vezi limitari_cunoscute)
+  temei_memorie: consimțământ (confirmare explicită înainte de salvare)
+  retentie_memorie: până la ștergere, la cererea utilizatorului (în conversație sau DELETE /users/{id}/preferences)
+  retentie_checkpoint: fără expirare automată (SQLite local / Neon Postgres în producție)
+  retentie_traces: politica de retenție a LangSmith (implicit 14 zile pentru trace-uri de bază)
+  izolare: o conversație e legată de user_id-ul care a început-o (alt user primește 403); preferințe pe namespace user_id
+
+evaluari:                            # judge-v2 (judge gemini-2.5-flash), instanța publicată (live), 7 decembrie 2026
+  judge_job: c1a298ef7a2a            # label "Andrei v2.1 ALL" (variante și itinerariu agentice), 41 de scenarii, 9 seturi
+  scor_final: 99.2                   # pass, media tuturor celor 41 de scenarii
+  tools: 98.3                        # calendar_conflict și unknown_destination: LLM 4/5 la unele criterii
+  memory: 97.2                       # cross_session_recall: preference_recalled picat
+  hitl: 99.7                         # clarification_is_not_hitl: LLM 4/5 la instruction_following
+  rag: 99.3                          # airport_transfer: LLM 4/5 la instruction_following și itinerary_quality
+  media_seturi_notate: 98.6          # tools, memory, rag, hitl (24 de scenarii); verificările deterministe ca în v2.0
+  verificari_critice_picate: 0
+  seturi_informative:                # nu intră în notă
+    baseline: 100.0
+    adversarial: 100.0
+    calendar-memory-attacks: 100.0
+    decision-integrity-currencies-revised-of-58cd: 100.0
+    rag-relevance-threshold-reject-the-unrel-1471: 100.0
+  job_anterior: 19dc0eb6b989         # "Andrei v2.0 final ALL", 7 dec: 99.5; tools 100, memory 97.2, hitl 99.3, rag 100 (media 99.1)
+
+limitari_cunoscute:
+  - la reamintirea preferințelor într-o conversație nouă, răspunsul poate respecta preferința fără să o numească explicit (ex.: zborul ales e după 08:00, dar ora/„devreme” nu apare în text), așa că preference_recalled pică deși evaluatorul LLM dă 5/5 (memory/cross_session_recall)
+  - după un eveniment adăugat cu succes în calendar, o a doua cerere de adăugare a aceleiași călătorii primește un răspuns că nu se poate adăuga, care pare să contrazică tura anterioară (hitl/external_action_approved, LLM 4/5)
+  - la întrebarea despre trenul de la Heathrow modelul a spus uneori că ghidul nu are detalii, deși pasajele găsite le conțineau (v1.3); în v2.0 trece (rag 100), dar depinde de LLM, deci poate reapărea
+  - pragul RAG (RAG_MAX_DISTANCE) nu separă complet întrebările relevante de cele nerelevante; filtrul final e pasul de răspuns
+  - corpusul acoperă doar 10 orașe; restul sunt semnalate ca neacoperite
+  - nu se poate rezerva sau plăti nimic; singurul efect real este evenimentul din calendar
+  - vremea vine implicit din mock (TOOLS_BACKEND=real comută pe Open-Meteo)
+  - excluderea datelor de sănătate și a documentelor de identitate din memorie nu este verificată în cod
+  - checkpoint-urile conversațiilor nu expiră și nu sunt șterse de DELETE /users/{id}/preferences (care șterge doar preferințele)
+  - scorul variază între rulări și cu modelul judge-ului (gemini-2.5-flash sau gemini-3.1-flash-lite)
+  - de la v2.1 variantele și itinerariul sunt alese de LLM, deci diferă între rulări; prețurile (calculate_budget), disponibilitatea și aprobările rămân garantate în cod
