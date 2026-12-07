@@ -71,9 +71,10 @@ class ToolLoopRun:
     calls: list[ToolCallRecord] = field(default_factory=list)
     final_text: str = ""
     llm_failed: bool = False
+    agent: str = AGENT
 
     async def run_requests(self, requests: list[ToolRequest], tools: dict[str, BaseTool], thought: str = ""):
-        batch = await execute_tools(requests, tools, agent=AGENT, thought=thought)
+        batch = await execute_tools(requests, tools, agent=self.agent, thought=thought)
         self.messages.extend(batch.messages)
         for req in requests:
             self.calls.append(ToolCallRecord(req.name, req.args, batch.results[req.id]))
@@ -86,13 +87,14 @@ async def tool_loop(
     tools: dict[str, BaseTool],
     max_steps: int = 4,
     budget_s: float | None = None,
+    agent: str = AGENT,
 ) -> ToolLoopRun:
     """Let the LLM select tool calls; LLM steps share a time budget (tool batches are never cut off).
 
-    When the budget runs out the loop stops like an LLM failure, and the deterministic guarantees
-    run the required searches instead.
+    When the budget runs out the loop stops like an LLM failure, and the caller's deterministic
+    guarantees take over (required searches, default variants, the itinerary template).
     """
-    run = ToolLoopRun()
+    run = ToolLoopRun(agent=agent)
     try:
         llm = get_llm().bind_tools(list(tools.values()))
     except Exception:  # noqa: BLE001 - e.g. a fake model without tool support
@@ -104,17 +106,17 @@ async def tool_loop(
     for _ in range(max_steps):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            log.warning("search: LLM time budget (%.0fs) used up; continuing deterministically", budget)
+            log.warning("%s: LLM time budget (%.0fs) used up; continuing deterministically", agent, budget)
             run.llm_failed = True
             break
         try:
             ai = await asyncio.wait_for(llm.ainvoke(convo), timeout=remaining)
         except TimeoutError:
-            log.warning("search: LLM step exceeded the %.0fs budget; continuing deterministically", budget)
+            log.warning("%s: LLM step exceeded the %.0fs budget; continuing deterministically", agent, budget)
             run.llm_failed = True
             break
         except Exception:  # noqa: BLE001
-            log.exception("search LLM call failed")
+            log.exception("%s LLM call failed", agent)
             run.llm_failed = True
             break
         if not getattr(ai, "tool_calls", None):

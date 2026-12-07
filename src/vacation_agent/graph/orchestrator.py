@@ -64,6 +64,7 @@ from vacation_agent.graph.requirements import (
 )
 from vacation_agent.graph.search import run_search
 from vacation_agent.graph.state import TripState
+from vacation_agent.graph.variants import compose_variants
 from vacation_agent.memory.preferences import MEMORY_TOOLS, prefers_direct_flights
 from vacation_agent.memory.store import get_store
 from vacation_agent.rag.catalog import corpus_cities
@@ -772,39 +773,33 @@ async def build_variants(
     if state.get("change_approved"):
         prefer_direct = False
     t, a = state["transport"], state["accommodation"]
-    variants, direct_unmet = P.build_variants(
+    budget = req.get("budget")
+    adults, children = travellers(req)
+    start, end = resolve_dates(req, today())
+    composed = await compose_variants(
         t["outbound"],
         t["inbound"],
         a["offers"],
         prefer_direct=bool(prefer_direct),
         rejected=state.get("rejected_variants") or [],
+        budget=budget,
+        adults=adults,
+        children=children,
+        preferences=[p["text"] for p in prefs] + (req.get("notes") or []),
+        start=start,
+        end=end,
     )
+    variants, direct_unmet = composed.variants, composed.direct_unmet
     if not variants:
         parts = (state.get("reply_parts") or []) + [
             "Nu mai am combinații disponibile diferite de cele deja respinse. Vrei să schimbăm datele, "
             "destinația sau bugetul?"
         ]
-        return Command(update={"reply_parts": parts, "stage": "collecting"}, goto="respond")
+        return Command(
+            update={"reply_parts": parts, "stage": "collecting", "messages": composed.messages}, goto="respond"
+        )
 
-    budget = req.get("budget")
-    batch = await run_tools(
-        [
-            ToolRequest(
-                "calculate_budget",
-                {
-                    "flight_total": v["outbound"]["total_price"] + v["inbound"]["total_price"],
-                    "hotel_total": v["hotel"]["total_price"],
-                    "budget": budget,
-                    "currency": v["hotel"].get("currency", "EUR"),
-                },
-                id=f"call_budget_{v['id']}",
-            )
-            for v in variants
-        ],
-        "Computing the cost of each variant against the budget.",
-    )
-    variants = [P.attach_budget(v, batch.results[f"call_budget_{v['id']}"]) for v in variants]
-    update = {"variants": variants, "messages": batch.messages}
+    update = {"variants": variants, "messages": composed.messages}
 
     if direct_unmet and prefer_direct and not state.get("change_approved"):
         return Command(update=update, goto="present_change")
@@ -996,7 +991,7 @@ async def generate_itinerary(state: TripState) -> dict[str, Any]:
     start, end = resolve_dates(req, today())
     activities = state.get("activities") or {}
     guide = activities.get("guide") or []
-    program, issues, attempts = await P.generate_program(
+    programme = await P.generate_program(
         v,
         req,
         activities.get("weather"),
@@ -1013,16 +1008,21 @@ async def generate_itinerary(state: TripState) -> dict[str, Any]:
         f"- Zbor dus: {P.flight_line(v['outbound'])}\n- Zbor întors: {P.flight_line(v['inbound'])}\n"
         f"- Cazare: {P.hotel_line(v['hotel'])}\n- Buget: {P.budget_sentence(v, req.get('budget'))}",
         P.weather_summary(activities.get("weather")),
-        "**Program pe zile:**\n" + program,
+        "**Program pe zile:**\n" + programme.text,
     ]
-    src = P.sources_block(guide)
+    src = P.sources_block(programme.guide)  # the search excerpts plus the passages the writer looked up
     if src:
         sections.append(src)
     text = "\n\n".join(sections)
     # Final self-check of the whole text against the state (prices, dates, booking claims).
     final_issues = P.verify_text(text, v, req.get("budget"), start, end)
     return {
-        "itinerary": {"text": text, "verification_issues": issues + final_issues, "attempts": attempts},
+        "itinerary": {
+            "text": text,
+            "verification_issues": programme.issues + final_issues,
+            "attempts": programme.attempts,
+        },
+        "messages": programme.messages,
     }
 
 

@@ -1,4 +1,4 @@
-"""Deterministic planning logic: variants, presentation texts, itinerary generation and verification.
+"""Planning logic: default variants, presentation texts, itinerary generation (a bounded tool loop) and verification.
 
 Guarantees enforced here (not left to the LLM):
 - every price comes from tool results; totals come from the budget tool;
@@ -8,17 +8,19 @@ Guarantees enforced here (not left to the LLM):
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import time
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage
+from langchain_core.tools import StructuredTool
 
 from vacation_agent.config import get_settings
-from vacation_agent.llm import get_llm, text_of
+from vacation_agent.graph.search import tool_loop
+from vacation_agent.rag import retriever
 from vacation_agent.rag.retriever import format_citation
 
 # ------------------------------------------------------------------ helpers
@@ -208,6 +210,9 @@ Use ONLY the facts below. Strict rules:
 - Adapt each day to the forecast of that date (indoor activities on rainy days).
 - Use the numbered guide excerpts for places/neighbourhoods/transport and cite them like [1].
   Do not mention places that are not in the excerpts unless they are generic (e.g. "a walk in the centre").
+- If the excerpts do not cover what a day needs (a rainy day, children, the traveller's preferences or
+  interests), look it up with search_travel_guide (1-3 short English queries, in parallel) before writing.
+  Cite a passage you found with the number in its "cite_as" field.
 - Do NOT mention any price, cost, total, or budget. Do NOT claim anything was booked or purchased.
 - No title, no introduction, no closing question: just the days.
 - In Romanian address the reader informally, with "tu", never "dumneavoastră".
@@ -298,6 +303,45 @@ def fallback_program(v: dict[str, Any], weather: dict[str, Any] | None, start: d
     return "\n".join(lines)
 
 
+def _guide_key(passage: dict[str, Any]) -> tuple[str, str]:
+    return (str(passage.get("section")), str(passage.get("text", ""))[:80])
+
+
+def numbered_guide_tool(guide: list[dict[str, Any]], trip_city: str) -> StructuredTool:
+    """``search_travel_guide`` for the itinerary writer: always filtered on the trip's city (whatever city the
+    model passes), and every passage it returns is appended to ``guide`` and labelled with the [n] it must be
+    cited with (the prompt's excerpts are [1]..[k], new passages continue the numbering, and the sources
+    block lists them all)."""
+
+    async def run(query: str, city: str | None = None) -> dict[str, Any]:
+        res = await retriever.search_travel_guide(query, trip_city)
+        if res.get("ok"):
+            keys = [_guide_key(g) for g in guide]
+            for r in res.get("results", []):
+                key = _guide_key(r)
+                if key not in keys:
+                    guide.append(r)
+                    keys.append(key)
+                r["cite_as"] = f"[{keys.index(key) + 1}]"
+        return res
+
+    return StructuredTool.from_function(
+        coroutine=run,
+        name=retriever.guide_tool.name,
+        description=retriever.guide_tool.description,
+        args_schema=retriever.guide_tool.args_schema,
+    )
+
+
+@dataclass
+class Programme:
+    text: str
+    issues: list[str]  # verification issues left (empty = the LLM text passed)
+    attempts: int  # 3 = the deterministic template
+    guide: list[dict[str, Any]]  # the excerpts given + those the writer looked up, in citation order
+    messages: list[BaseMessage] = field(default_factory=list)  # the writer's guide look-ups (trajectory)
+
+
 async def generate_program(
     v: dict[str, Any],
     req: dict[str, Any],
@@ -307,8 +351,8 @@ async def generate_program(
     start: date,
     end: date,
     city: str,
-) -> tuple[str, list[str], int]:
-    """LLM programme + verification loop. Returns (programme, verification issues left, attempts)."""
+) -> Programme:
+    """LLM programme (a bounded tool loop: the writer may look up more guide passages) + verification loop."""
     facts = {
         "city": city,
         "start_date": str(start),
@@ -320,10 +364,13 @@ async def generate_program(
         "forecast": (weather or {}).get("days", []),
         "preferences": preferences + (req.get("notes") or []),
     }
+    guide = list(guide)
     excerpts = "\n\n".join(f"[{i + 1}] {g['text'][:900]}" for i, g in enumerate(guide)) or "(none)"
     prompt = ITINERARY_PROMPT.format(
         language="Romanian", facts=json.dumps(facts, ensure_ascii=False, indent=1), excerpts=excerpts
     )
+    tools = {retriever.guide_tool.name: numbered_guide_tool(guide, city)}
+    messages: list[BaseMessage] = []
     feedback = ""
     issues: list[str] = []
     deadline = time.monotonic() + get_settings().itinerary_llm_budget_s
@@ -331,23 +378,20 @@ async def generate_program(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        try:
-            out = await asyncio.wait_for(
-                get_llm().ainvoke(
-                    [SystemMessage(content=prompt), HumanMessage(content="Write the programme." + feedback)]
-                ),
-                timeout=remaining,
-            )
-            text = text_of(out.content).strip()
-        except Exception:  # noqa: BLE001 - includes the time budget running out: use the template
+        run = await tool_loop(
+            prompt, "Write the programme." + feedback, tools, max_steps=3, budget_s=remaining, agent="itinerary"
+        )
+        messages.extend(run.messages)
+        if run.llm_failed:  # includes the time budget running out: use the template
             break
+        text = run.final_text.strip()
         issues = verify_text(text, v, None, start, end)
         if not text:
             issues = ["empty programme"]
         if not issues:
-            return text, [], attempt
+            return Programme(text, [], attempt, guide, messages)
         feedback = "\nYour previous draft was rejected by verification: " + "; ".join(issues) + ". Fix it."
-    return fallback_program(v, weather, start, end, city), issues, 3
+    return Programme(fallback_program(v, weather, start, end, city), issues, 3, guide, messages)
 
 
 def sources_block(guide: list[dict[str, Any]]) -> str:

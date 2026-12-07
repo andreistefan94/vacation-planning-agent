@@ -108,8 +108,8 @@ async def test_itinerary_falls_back_to_template_when_llm_is_slow(monkeypatch):
         "hotel": {"name": "Hotel Test", "total_price": 400.0, "price_per_night": 133.33},
     }
     started = time.monotonic()
-    text, _, attempts = await P.generate_program(
+    programme = await P.generate_program(
         variant, {"adults": 2}, None, [], [], date(2026, 12, 18), date(2026, 12, 21), "Rome"
     )
     assert time.monotonic() - started < 2
-    assert attempts == 3 and "Hotel Test" in text  # deterministic template
+    assert programme.attempts == 3 and "Hotel Test" in programme.text  # deterministic template

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
 import httpx
@@ -434,6 +435,46 @@ async def test_budget_overrun_requires_approval(api, fake_llm, travel_api):
     assert "depășesc bugetul" in r1["pending_approval"]["question"]
     r2 = await chat(api, "Da, continuă chiar dacă e peste buget", r1["conversation_id"])
     assert r2["status"] == "awaiting_approval" and "DEPĂȘEȘTE" in r2["reply"]
+
+
+async def test_variants_chosen_by_the_model_still_go_through_the_overrun_approval(api, fake_llm, travel_api):
+    from langchain_core.messages import AIMessage
+
+    travel_api.flight_price = (400.0, 380.0)
+    fake_llm.analyses = {
+        "Paris": TurnAnalysis(
+            trip=TripRequest(
+                destination="Paris",
+                destination_kind="city",
+                destination_city_en="Paris",
+                origin_city_en="Chisinau",
+                start_date="2027-02-09",
+                end_date="2027-02-14",
+                adults=2,
+                budget=300,
+            ),
+            intents=["plan_trip"],
+        )
+    }
+    fake_llm.decisions = {"continuă": Decision(action="approve")}
+    proposals = [
+        {"outbound": "O1", "inbound": "I1", "hotel": "H1", "label": "Liniștit", "rationale": "cel mai mic cost"},
+        {"outbound": "O2", "inbound": "I2", "hotel": "H2", "label": "Rapid", "rationale": "zboruri scurte"},
+    ]
+    fake_llm.tool_turns["calculate_budget"] = [AIMessage(content=f"```json\n{json.dumps(proposals)}\n```")]
+
+    r1 = await chat(api, "5 zile la Paris, 2 adulți, din Chișinău, buget 300 EUR")
+    assert r1["status"] == "awaiting_approval"
+    assert "depășesc bugetul" in r1["pending_approval"]["question"]  # routing stays in code
+    r2 = await chat(api, "Da, continuă chiar dacă e peste buget", r1["conversation_id"])
+    assert r2["status"] == "awaiting_approval" and "DEPĂȘEȘTE" in r2["reply"]
+    assert "**1. Liniștit**" in r2["reply"] and "**2. Rapid**" in r2["reply"]
+
+    history = (await api.get(f"/conversations/{r1['conversation_id']}")).json()["messages"]
+    budget_calls = [tc for m in history for tc in m["tool_calls"] if tc["name"] == "calculate_budget"]
+    assert len(budget_calls) == 2  # every total shown has its calculate_budget call
+    call_ids = {tc["id"] for m in history for tc in m["tool_calls"]}
+    assert call_ids == {m["tool_call_id"] for m in history if m["role"] == "tool"}
 
 
 async def test_preference_saved_only_after_confirmation(api, fake_llm):
